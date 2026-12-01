@@ -4,21 +4,24 @@ Tabula is a macOS tiling window manager driven by an i3 config. Pleb parses the 
 
 ## Install with Homebrew
 
+Tabula is available for **Apple silicon Macs running macOS 13 or later**.
+
 ```sh
 brew tap myan-developments/tabula
+if brew command trust >/dev/null 2>&1; then
+  brew trust --formula myan-developments/tabula/tabula
+fi
 brew install myan-developments/tabula/tabula
 open "$(brew --prefix tabula)/libexec/Tabula.app"
 ```
 
-If Homebrew asks you to trust the formula, run `brew trust --formula myan-developments/tabula/tabula` and retry the install. Open the installed app once to grant Accessibility access, then quit it from the menu bar before starting the service.
+In **System Settings → Privacy & Security**, enable Tabula under **Accessibility** (called **Device Control and Data Access** on some versions of macOS). Quit Tabula from the menu bar if it is already running, then start it as a login service.
 
 ```sh
 brew services start tabula
-brew services info tabula
-brew services stop tabula
 ```
 
-Run those commands as your macOS user. Tabula starts in your graphical session at login.
+Use `brew services info tabula` to check the service and `brew services stop tabula` to stop it and remove it from login startup. Run these commands as your macOS user.
 
 ## Run the downloaded app
 
