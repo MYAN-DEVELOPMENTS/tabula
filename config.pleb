@@ -1,0 +1,227 @@
+import std/io
+import std/str
+
+# Quotes group names and criteria values. Regex escapes survive tokenization.
+func tokens(line: str) list<str> {
+    result: list<str>
+    token    := ""
+    quoted   := false
+    escaped  := false
+    building := false
+    for ch in line.chars() {
+        if escaped {
+            if ch != "\"" && ch != "\\" {
+                token = token + "\\"
+            }
+            token = token + ch
+            escaped = false
+        } else if ch == "\\" && quoted {
+            escaped = true
+        } else if ch == "\"" {
+            quoted = !quoted
+            building = true
+        } else if !quoted && (ch == "[" || ch == "]" || ch == ";" || ch == ",") {
+            if building {
+                result.push(token)
+            }
+            result.push(ch.clone())
+            token = ""
+            building = false
+        } else if !quoted && (ch == " " || ch == "	") {
+            if building {
+                result.push(token)
+            }
+            token = ""
+            building = false
+        } else {
+            token = token + ch
+            building = true
+        }
+    }
+    if building {
+        result.push(token)
+    }
+    return result
+}
+
+func at(parts: &list<str>, index: int) str {
+    item := parts.get(index)
+    if item.is_some {
+        return item.value
+    }
+    return ""
+}
+
+func expand(line: str, vars: &map<str, str>) str {
+    result      := ""
+    name        := ""
+    in_variable := false
+    for ch in (line + " ").chars() {
+        if in_variable &&
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(ch.clone()) {
+            name = name + ch
+            continue
+        }
+        if in_variable {
+            entry := vars.get(name.clone())
+            result = result + if entry.is_some { entry.value } else { "$" + name }
+            name = ""
+        }
+        in_variable = ch == "$"
+        if !in_variable {
+            result = result + ch
+        }
+    }
+    return result.trim()
+}
+
+func workspace_name(parts: &list<str>, start: int, end: int) str {
+    first := at(parts, start.clone())
+    if first == "number" && start + 1 < end {
+        return str::join(" ", parts.slice(start + 1, end))
+    }
+    return str::join(" ", parts.slice(start, end))
+}
+
+func assignment(parts: &list<str>) list<str> {
+    criteria: list<str>
+    index := 2
+    for index < parts.len() && at(parts, index.clone()) != "]" {
+        criterion := at(parts, index.clone())
+        pair      := criterion.split("=")
+        if pair.len() < 2 {
+            empty: list<str>
+            return empty
+        }
+        name    := at(&pair, 0)
+        pattern := str::join("=", pair.slice(1, pair.len()))
+        criteria.push(name)
+        criteria.push(pattern)
+        index = index + 1
+    }
+    index = index + 1
+    if criteria.len() == 0 || index >= parts.len() {
+        empty: list<str>
+        return empty
+    }
+    if at(parts, 0) == "for_window" {
+        if at(parts, index.clone()) != "move" {
+            empty: list<str>
+            return empty
+        }
+        for index < parts.len() && at(parts, index.clone()) != "workspace" {
+            index = index + 1
+        }
+        if index >= parts.len() {
+            empty: list<str>
+            return empty
+        }
+        index = index + 1
+    } else {
+        if at(parts, index.clone()) == "→" || at(parts, index.clone()) == "->" {
+            index = index + 1
+        }
+        if at(parts, index.clone()) == "workspace" {
+            index = index + 1
+        }
+    }
+    if index >= parts.len() {
+        empty: list<str>
+        return empty
+    }
+    return ["assign", workspace_name(parts, index, parts.len())] + criteria
+}
+
+func directive(parts: &list<str>) list<str> {
+    kind := at(parts, 0)
+    if kind == "bindsym" && parts.len() >= 3 {
+        index := 1
+        for index < parts.len() && at(parts, index.clone()) == "--no-warn" {
+            index = index + 1
+        }
+        if index + 1 < parts.len() && !at(parts, index.clone()).starts_with("--") {
+            return ["bind"] + parts.slice(index, parts.len())
+        }
+    }
+    if (kind == "assign" || kind == "for_window") && at(parts, 1) == "[" {
+        return assignment(parts)
+    }
+    if kind == "workspace" {
+        for index := 2; index + 1 < parts.len(); index = index + 1 {
+            if at(parts, index.clone()) == "output" {
+                return ["pin", workspace_name(parts, 1, index.clone())] + parts.slice(index + 1,
+                        parts.len())
+            }
+        }
+    }
+    if (kind == "focus_follows_mouse" || kind == "workspace_auto_back_and_forth" || kind ==
+            "tabula_animations") && parts.len() ==
+            2 {
+        return ["option"] + parts.slice(0, 2)
+    }
+    empty: list<str>
+    return empty
+}
+
+func load() err {
+    vars: map<str, str>
+    line_number  := 0
+    continuation := ""
+    block_depth  := 0
+    for {
+        physical_line, failure := io::input()
+        if failure != noerr {
+            return failure
+        }
+        if physical_line == "end-config	" {
+            break
+        }
+        line_number = line_number + 1
+        current := physical_line.trim()
+        if current == "" || current.starts_with("#") {
+            continue
+        }
+        if current.ends_with("\\") {
+            continuation = continuation + current.slice(0, current.len() - 1) + " "
+            continue
+        }
+        line := continuation + current
+        continuation = ""
+        if block_depth > 0 {
+            if line == "}" {
+                block_depth = block_depth - 1
+            } else if line.ends_with("{") {
+                block_depth = block_depth + 1
+            }
+            continue
+        }
+        if line.ends_with("{") {
+            block_depth = 1
+        }
+        pieces := tokens(line.clone())
+        kind   := at(&pieces, 0)
+        if kind == "set" && pieces.len() >= 3 && at(&pieces, 1).starts_with("$") {
+            name           := at(&pieces, 1)
+            prefix         := "set" + " "
+            original       := line.slice(prefix.len(), line.len()).trim()
+            value          := original.slice(name.len(), original.len()).trim()
+            expanded_value := expand(value, &vars)
+            vars.put(name.slice(1, name.len()), expanded_value)
+            continue
+        }
+        expanded := tokens(expand(line, &vars))
+        output   := directive(&expanded)
+        if output.len() > 0 {
+            failure := io::print(str::join("	", output))
+            if failure != noerr {
+                return failure
+            }
+        } else {
+            failure := io::print("ignored	" + line_number.to_str() + "	" + kind)
+            if failure != noerr {
+                return failure
+            }
+        }
+    }
+    return noerr
+}

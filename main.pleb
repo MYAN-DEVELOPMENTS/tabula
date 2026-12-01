@@ -1,0 +1,10 @@
+import config
+import lib
+
+func main() err {
+    failure := config::load()
+    if failure != noerr {
+        return failure
+    }
+    return lib::run()
+}

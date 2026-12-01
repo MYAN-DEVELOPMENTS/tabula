@@ -1,0 +1,5 @@
+[package]
+name = "tabula"
+version = "0.1.0"
+
+[deps]

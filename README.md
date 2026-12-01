@@ -1,0 +1,84 @@
+# Tabula
+
+Tabula is a macOS tiling window manager driven by an i3 config. Pleb parses the config and maintains the workspace and split trees. The macOS host uses Swift, AppKit, Quartz, and Accessibility to receive shortcuts, identify windows, and apply the layout.
+
+## Build and run
+
+Use the included Apple silicon Pleb compiler, Rust with a working host linker, and Xcode Command Line Tools. Set `PLEB=/path/to/pleb` when using a different compatible Pleb compiler.
+
+```sh
+./build.sh
+open build/Tabula.app
+```
+
+Enable Tabula in **System Settings → Privacy & Security → Accessibility**, then reopen it. If macOS requests Input Monitoring for global shortcuts, enable that permission too. Choose **Retabulate** in the menu bar to reload the config and reapply the layout. Quitting restores windows hidden by Tabula.
+
+The default build is ad hoc signed. macOS ties its Accessibility approval to that exact build. After replacing an ad hoc build, remove the old **Tabula** entry from Accessibility using **−**, add the current app using **+**, and reopen it.
+
+To keep the app's identity across rebuilds, use the same macOS code-signing identity for each build. List the available identities with `security find-identity -v -p codesigning`, then pass the identity to the build script.
+
+```sh
+TABULA_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./build.sh
+```
+
+Tabula reads `$XDG_CONFIG_HOME/i3/config` or `~/.config/i3/config`, then `~/.i3/config`, then its bundled [i3 config](config/i3.config). Pass `--config` to use another file. These commands check config compatibility and list macOS output names without starting window management.
+
+```sh
+build/Tabula.app/Contents/MacOS/Tabula --check-config --config ./config/i3.config
+build/Tabula.app/Contents/MacOS/Tabula --list-outputs
+open build/Tabula.app --args --config /absolute/path/to/i3/config
+```
+
+## Bundled shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| **Option + 1–9, 0** | Switch to workspace I–IX or X |
+| **Option + Shift + 1–9, 0** | Send the window under the pointer, falling back to the focused window |
+| **Option + H/J/K/L** | Focus left/down/up/right |
+| **Option + Shift + H/J/K/L** | Move the focused window left/down/up/right |
+| **Option + B / V** | Split horizontally / vertically |
+| **Option + E** | Toggle the current split orientation |
+| **Option + Control + H/J/K/L** | Move the entire workspace to the output left/down/up/right |
+| **Option + Control + N** | Move the entire workspace to the next output |
+| **Option + Tab** | Return to the previous workspace on the current output |
+
+Each display shows one Tabula workspace. The bundled config puts I–V on the macOS primary display and VI–X on the secondary display. With one display, all ten open there. Moving a workspace manually overrides its default for the session.
+
+In the bundled config, pressing Option+2 on a single display switches to workspace II. The menu bar shows **II · Empty** until you open a window there or send one with Option+Shift+2. Option+1 brings back the windows from workspace I. Switching to a workspace already visible on another display focuses that display. Moving a workspace to a different display preserves the split tree and fills the source display with another workspace.
+
+## Using an i3 config
+
+```i3
+set $mod Mod1
+set $web "2: Web"
+set $code "3: Code"
+
+bindsym $mod+2 workspace $web
+bindsym $mod+Shift+2 move container to workspace $web
+bindsym $mod+Control+l move workspace to output right
+assign [class="^Safari$"] $web
+assign [instance="^com\\.microsoft\\.VSCode$"] $code
+workspace $code output "Studio Display" primary
+```
+
+`Mod1` maps to Option and `Mod4` maps to Command. Assignment criteria are regular expressions. `class` matches the localized app name, `instance` and `bundle_id` match the bundle identifier, `title` matches the Accessibility window title, and `window_role` matches its Accessibility subrole. Multiple criteria must all match. Rules run when Tabula first sees a window.
+
+Output names accept macOS display names and IDs, `primary`, `secondary` (the first non-primary display), `builtin`, and common built-in aliases such as `eDP-1`. Relative output commands also accept `left`, `right`, `up`, `down`, `next`, and `prev`.
+
+Tabula handles ordinary `set`, `bindsym`, `assign`, `workspace … output`, and `for_window … move … workspace` directives. It supports horizontal and vertical tiling, keyboard focus and moves, `focus output`, `focus_follows_mouse`, and `workspace_auto_back_and_forth` per output. `--check-config` reports skipped directives and bindings. Config includes, binding modes, shell commands, stacking, and tabbed layouts are currently outside this implementation. See the [i3 User’s Guide](https://i3wm.org/docs/userguide.html) for the source syntax.
+
+Tabula workspaces run inside the macOS desktop. Workspace animations are off by default. Tabula moves inactive windows out of view and restores their positions when you switch back. If an app or display arrangement prevents this, Tabula uses macOS minimization for that window. Add `tabula_animations yes` to use macOS Dock transitions for all workspace changes. Native full-screen windows and non-resizable windows are outside its tiling set. Apps may enforce their own minimum window sizes.
+
+## Verify
+
+```sh
+./pleb check main.pleb
+python3 tests/core.py build/Tabula.app/Contents/MacOS/tabula-core
+swiftc -module-cache-path build/modules macos/WorkspaceVisibility.swift tests/VisibilityTest.swift -o build/visibility-test
+build/visibility-test
+swiftc -module-cache-path build/modules macos/WindowParking.swift tests/ParkingTest.swift -o build/parking-test
+build/parking-test
+swiftc -module-cache-path build/modules macos/AppliedLayout.swift tests/LayoutTest.swift -o build/layout-test
+build/layout-test
+```

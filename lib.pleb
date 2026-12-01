@@ -1,0 +1,674 @@
+import std/io
+import std/str
+
+import config
+
+struct Tree {
+    children: map<str, list<str>>,
+    parent:   map<str, str>,
+    axes:     map<str, str>,
+    serial:   int,
+}
+
+struct State {
+    tree:           Tree,
+    displays:       list<str>,
+    active:         str,
+    output:         map<str, str>,
+    manual_outputs: map<str, str>,
+    visible:        map<str, str>,
+    previous:       map<str, str>,
+    pins:           map<str, str>,
+    names:          map<str, str>,
+    workspaces:     list<str>,
+    membership:     map<str, str>,
+    focus:          map<str, str>,
+    auto_back:      bool,
+}
+
+func empty() Tree {
+    children: map<str, list<str>>
+    parent: map<str, str>
+    axes: map<str, str>
+    return Tree{children: children, parent: parent, axes: axes, serial: 0}
+}
+
+func lookup(values: &map<str, str>, key: str) str {
+    value := values.get(key)
+    if value.is_some {
+        return value.value
+    }
+    return ""
+}
+
+func group(children: &map<str, list<str>>, id: str) list<str> {
+    value := children.get(id)
+    if value.is_some {
+        return value.value
+    }
+    result: list<str>
+    return result
+}
+
+func axis(axes: &map<str, str>, id: str) str {
+    value := lookup(axes, id)
+    return if value == "" { "h" } else { value }
+}
+
+func insert(tree: &mut Tree, root: str, anchor: str, id: str) {
+    parent := lookup(&tree.parent, anchor.clone())
+    if parent == "" {
+        parent = root
+    }
+    items := group(&tree.children, parent.clone())
+    updated: list<str>
+    inserted := false
+    for item in items {
+        updated.push(item.clone())
+        if item == anchor {
+            updated.push(id.clone())
+            inserted = true
+        }
+    }
+    if !inserted {
+        updated.push(id.clone())
+    }
+    tree.children.put(parent.clone(), updated)
+    tree.parent.put(id, parent)
+}
+
+func remove(tree: &mut Tree, id: str) {
+    node := id
+    for {
+        parent := lookup(&tree.parent, node.clone())
+        if parent == "" {
+            break
+        }
+        deleted := tree.parent.delete(node.clone())
+        items   := group(&tree.children, parent.clone())
+        updated: list<str>
+        for item in items {
+            if item != node {
+                updated.push(item)
+            }
+        }
+        grandparent := lookup(&tree.parent, parent.clone())
+        if updated.len() == 1 && grandparent != "" {
+            child    := config::at(&updated, 0)
+            siblings := group(&tree.children, grandparent.clone())
+            replacement: list<str>
+            for sibling in siblings {
+                replacement.push(if sibling == parent { child.clone() } else { sibling })
+            }
+            tree.parent.put(child, grandparent.clone())
+            tree.children.put(grandparent, replacement)
+        } else {
+            if updated.len() != 0 || grandparent == "" {
+                tree.children.put(parent, updated)
+                break
+            }
+            node = parent.clone()
+        }
+        children  := tree.children.delete(parent.clone())
+        direction := tree.axes.delete(parent.clone())
+        if updated.len() == 1 {
+            deleted_group := tree.parent.delete(parent)
+            break
+        }
+    }
+}
+
+func split(tree: &mut Tree, root: str, id: str, direction: str) {
+    parent := lookup(&tree.parent, id.clone())
+    if parent == "" {
+        tree.axes.put(root, direction)
+        return
+    }
+    siblings := group(&tree.children, parent.clone())
+    if siblings.len() == 1 {
+        tree.axes.put(parent, direction)
+        return
+    }
+    if axis(&tree.axes, parent.clone()) == direction {
+        return
+    }
+    tree.serial = tree.serial + 1
+    node := "group:" + tree.serial.to_str()
+    updated: list<str>
+    for sibling in siblings {
+        updated.push(if sibling == id { node.clone() } else { sibling })
+    }
+    tree.children.put(parent.clone(), updated)
+    tree.children.put(node.clone(), [id.clone()])
+    tree.parent.put(id, node.clone())
+    tree.axes.put(node.clone(), direction)
+    tree.parent.put(node, parent)
+}
+
+func reorient(tree: &mut Tree, root: str, id: str, direction: str) {
+    parent := lookup(&tree.parent, id)
+    tree.axes.put(if parent == "" { root } else { parent }, direction)
+}
+
+func move_near(tree: &mut Tree, id: str, target: str, direction: str, before: bool) {
+    remove(tree, id.clone())
+    parent := lookup(&tree.parent, target.clone())
+    if parent == "" {
+        return
+    }
+    split(tree, parent, target.clone(), direction)
+    destination := lookup(&tree.parent, target.clone())
+    siblings    := group(&tree.children, destination.clone())
+    updated: list<str>
+    for sibling in siblings {
+        if sibling == target && before {
+            updated.push(id.clone())
+        }
+        updated.push(sibling.clone())
+        if sibling == target && !before {
+            updated.push(id.clone())
+        }
+    }
+    tree.children.put(destination.clone(), updated)
+    tree.parent.put(id, destination)
+}
+
+func first(tree: &Tree, root: str) str {
+    node := root
+    for {
+        if node.starts_with("win:") {
+            return node
+        }
+        items := group(&tree.children, node.clone())
+        if items.len() == 0 {
+            return ""
+        }
+        node = config::at(&items, 0)
+    }
+}
+
+func portion(size: int, index: int, count: int) int {
+    if count == 0 {
+        return 0
+    }
+    return size * index / count
+}
+
+# Rectangles are expressed in hundred-thousandths of the display work area.
+func frames(tree: &Tree, root: str) list<(str, int, int, int, int)> {
+    pending := [(root, 0, 0, 100000, 100000)]
+    result: list<(str, int, int, int, int)>
+    for pending.len() > 0 {
+        item := pending.pop()
+        if item.is_some {
+            frame := item.value
+            node  := frame.0.clone()
+            if node.starts_with("win:") {
+                result.push(frame)
+                continue
+            }
+            items := group(&tree.children, node.clone())
+            count := items.len()
+            if count != 0 {
+                horizontal := axis(&tree.axes, node) == "h"
+                for child, index in items {
+                    if horizontal {
+                        from := portion(frame.3.clone(), index.clone(), count.clone())
+                        to   := portion(frame.3.clone(), index + 1, count.clone())
+                        pending.push((child, frame.1 + from, frame.2.clone(), to - from,
+                                frame.4.clone()))
+                    } else {
+                        from := portion(frame.4.clone(), index.clone(), count.clone())
+                        to   := portion(frame.4.clone(), index + 1, count.clone())
+                        pending.push((child, frame.1.clone(), frame.2 + from, frame.3.clone(), to -
+                                from))
+                    }
+                }
+            }
+        }
+    }
+    return result
+}
+
+func distance(x: int) int {
+    return if x < 0 { 0 - x } else { x }
+}
+
+func neighbor(tree: &Tree, root: str, id: str, direction: str) str {
+    items  := frames(tree, root)
+    x      := 0
+    y      := 0
+    source := false
+    for frame in items.clone() {
+        if frame.0 == id {
+            x = 2 * frame.1 + frame.3
+            y = 2 * frame.2 + frame.4
+            source = true
+        }
+    }
+    if !source {
+        return ""
+    }
+    best       := ""
+    best_score := 0
+    for frame in items {
+        dx         := 2 * frame.1 + frame.3 - x
+        dy         := 2 * frame.2 + frame.4 - y
+        horizontal := direction == "left" || direction == "right"
+        forward    := if horizontal { dx.clone() } else { dy.clone() }
+        if ((direction == "left" || direction == "up") && forward >= 0) ||
+                ((direction == "right" || direction == "down") && forward <= 0) {
+            continue
+        }
+        sideways := if horizontal { distance(dy) } else { distance(dx) }
+        score    := distance(forward) + 3 * sideways
+        if best == "" || score < best_score {
+            best = frame.0
+            best_score = score
+        }
+    }
+    return best
+}
+
+func empty_state() State {
+    displays: list<str>
+    output: map<str, str>
+    manual_outputs: map<str, str>
+    visible: map<str, str>
+    previous: map<str, str>
+    pins: map<str, str>
+    names: map<str, str>
+    workspaces: list<str>
+    membership: map<str, str>
+    focus: map<str, str>
+    return State{tree: empty(), displays: displays, active: "", output: output,
+            manual_outputs: manual_outputs,
+            visible: visible, previous: previous, pins: pins, names: names, workspaces: workspaces,
+            membership: membership, focus: focus, auto_back: false}
+}
+
+func root(workspace: str) str {
+    return "ws:" + workspace
+}
+
+func on_display(state: &mut State, workspace: str, fallback: str) str {
+    existing := lookup(&state.output, workspace.clone())
+    if existing != "" {
+        return existing
+    }
+    pinned := lookup(&state.pins, workspace.clone())
+    display := if pinned != "" && state.displays.contains(pinned.clone()) { pinned } else { fallback }
+    if !state.workspaces.contains(workspace.clone()) {
+        state.workspaces.push(workspace.clone())
+    }
+    state.output.put(workspace, display.clone())
+    return display
+}
+
+func replacement(state: &mut State, display: str) str {
+    previous := lookup(&state.previous, display.clone())
+    if previous != "" && lookup(&state.output, previous.clone()) == display {
+        return previous
+    }
+    for workspace in state.workspaces.clone() {
+        if lookup(&state.output, workspace.clone()) == display {
+            return workspace
+        }
+    }
+    number := 1
+    for {
+        plain     := number.to_str()
+        name      := lookup(&state.names, plain.clone())
+        workspace := if name == "" { plain } else { name }
+        pin       := lookup(&state.pins, workspace.clone())
+        if !state.workspaces.contains(workspace.clone()) &&
+                (pin == "" || pin == display || !state.displays.contains(pin.clone())) {
+            state.workspaces.push(workspace.clone())
+            state.output.put(workspace.clone(), display)
+            return workspace
+        }
+        number = number + 1
+    }
+}
+
+func set_displays(state: &mut State, displays: list<str>) {
+    if displays.len() == 0 {
+        return
+    }
+    primary          := config::at(&displays, 0)
+    old              := state.displays.clone()
+    active_workspace := lookup(&state.visible, state.active.clone())
+    state.displays = displays.clone()
+
+    for workspace in state.workspaces.clone() {
+        output := lookup(&state.output, workspace.clone())
+        manual := lookup(&state.manual_outputs, workspace.clone())
+        pin    := lookup(&state.pins, workspace.clone())
+        target := primary.clone()
+        if manual != "" {
+            if displays.contains(manual.clone()) {
+                target = manual
+            }
+        } else if displays.contains(pin.clone()) {
+            target = pin
+        } else if displays.contains(output.clone()) {
+            target = output
+        }
+        state.output.put(workspace, target)
+    }
+    for display in old {
+        current  := lookup(&state.visible, display.clone())
+        previous := lookup(&state.previous, display.clone())
+        attached := displays.contains(display.clone())
+        if !attached || lookup(&state.output, current) != display {
+            old_visible := state.visible.delete(display.clone())
+        }
+        if !attached || lookup(&state.output, previous) != display {
+            old_previous := state.previous.delete(display)
+        }
+    }
+
+    target := lookup(&state.output, active_workspace.clone())
+    if target != "" && target != state.active {
+        focused := activate(state, target, active_workspace)
+    } else if !displays.contains(state.active.clone()) {
+        state.active = primary
+    }
+    for display in displays {
+        if lookup(&state.visible, display.clone()) == "" {
+            workspace := replacement(state, display.clone())
+            state.visible.put(display, workspace)
+        }
+    }
+}
+
+func add(state: &mut State, id: str, workspace: str) {
+    anchor := lookup(&state.focus, workspace.clone())
+    insert(&mut state.tree, root(workspace.clone()), anchor, id.clone())
+    state.membership.put(id.clone(), workspace.clone())
+    state.focus.put(workspace, id)
+}
+
+func delete(state: &mut State, id: str) {
+    workspace := lookup(&state.membership, id.clone())
+    if workspace == "" {
+        return
+    }
+    remove(&mut state.tree, id.clone())
+    membership := state.membership.delete(id.clone())
+    if lookup(&state.focus, workspace.clone()) == id {
+        next := first(&state.tree, root(workspace.clone()))
+        state.focus.put(workspace, next)
+    }
+}
+
+func activate(state: &mut State, display: str, workspace: str) str {
+    old := lookup(&state.visible, display.clone())
+    if old != workspace {
+        state.previous.put(display.clone(), old)
+        state.visible.put(display.clone(), workspace.clone())
+    }
+    state.active = display
+    return selected_for(&state.focus, &state.membership, &state.tree, workspace)
+}
+
+func selected_for(
+    focus:      &map<str, str>,
+    membership: &map<str, str>,
+    tree:       &Tree,
+    workspace:  str
+) str {
+    id := lookup(focus, workspace.clone())
+    if id != "" && lookup(membership, id.clone()) == workspace {
+        return id
+    }
+    return first(tree, root(workspace))
+}
+
+func numbered_prefix(name: str) str {
+    parts  := name.split(":")
+    prefix := config::at(&parts, 0).trim()
+    number := prefix.to_int()
+    if number.is_some {
+        if number.value >= 0 {
+            return prefix
+        }
+    }
+    return ""
+}
+
+func destination(names: &map<str, str>, parts: &list<str>, index: int) str {
+    name := config::workspace_name(parts, index.clone(), parts.len())
+    if config::at(parts, index) == "number" {
+        declared := lookup(names, name.clone())
+        if declared != "" {
+            return declared
+        }
+    }
+    return name
+}
+
+func move_workspace(state: &mut State, workspace: str, source: str, target: str) str {
+    if source == target || !state.displays.contains(target.clone()) {
+        return ""
+    }
+    state.output.put(workspace.clone(), target.clone())
+    state.manual_outputs.put(workspace.clone(), target.clone())
+    successor := replacement(state, source.clone())
+    state.visible.put(source, successor)
+    return activate(state, target, workspace)
+}
+
+func execute(state: &mut State, parts: &list<str>, focused: str, hovered: str, output: str) str {
+    verb    := config::at(parts, 0)
+    detail  := config::at(parts, 1)
+    source  := state.active.clone()
+    current := lookup(&state.visible, source.clone())
+    if current == "" {
+        return ""
+    }
+    id := if lookup(&state.membership, focused.clone()) == current { focused } else {
+        selected_for(&state.focus, &state.membership, &state.tree, current.clone())
+    }
+    if verb == "workspace" {
+        target := destination(&state.names, parts, 1)
+        if target == "" {
+            return ""
+        }
+        if target == "back_and_forth" || (target == current && state.auto_back) {
+            previous := lookup(&state.previous, source.clone())
+            if previous != "" && lookup(&state.output, previous.clone()) == source {
+                return activate(state, source, previous)
+            }
+            return ""
+        }
+        display := on_display(state, target.clone(), source)
+        return activate(state, display, target)
+    }
+    if verb == "split" || verb == "splith" || verb == "splitv" || verb == "layout" {
+        parent    := lookup(&state.tree.parent, id.clone())
+        direction := "h"
+        if verb == "splitv" || detail == "v" || detail == "vertical" || detail == "splitv" {
+            direction = "v"
+        } else if detail == "toggle" && axis(&state.tree.axes, parent) == "h" {
+            direction = "v"
+        }
+        if verb == "layout" {
+            reorient(&mut state.tree, root(current), id, direction)
+        } else {
+            split(&mut state.tree, root(current), id, direction)
+        }
+        return ""
+    }
+    if verb == "focus" && detail == "output" {
+        if state.displays.contains(output.clone()) {
+            workspace := lookup(&state.visible, output.clone())
+            return activate(state, output, workspace)
+        }
+        return ""
+    }
+    if verb == "move" {
+        for token, index in parts.clone() {
+            if token == "workspace" && index + 1 < parts.len() {
+                if config::at(parts, index + 1) == "to" && detail == "workspace" {
+                    return move_workspace(state, current, source, output)
+                }
+                target := destination(&state.names, parts, index + 1)
+                window := if lookup(&state.membership, hovered.clone()) != "" { hovered } else { id.clone() }
+                origin := lookup(&state.membership, window.clone())
+                if target == "" || origin == "" || origin == target {
+                    return ""
+                }
+                moved_focus    := window == id
+                origin_display := lookup(&state.output, origin)
+                display        := on_display(state, target.clone(), origin_display)
+                delete(state, window.clone())
+                add(state, window, target)
+                if moved_focus {
+                    return selected_for(&state.focus, &state.membership, &state.tree, current)
+                }
+                return ""
+            }
+        }
+    }
+    if verb == "focus" || verb == "move" {
+        if detail != "left" && detail != "right" && detail != "up" && detail != "down" {
+            return ""
+        }
+        neighbor_id := neighbor(&state.tree, root(current.clone()), id.clone(), detail.clone())
+        if neighbor_id == "" && state.displays.contains(output.clone()) && output != source {
+            destination_workspace := lookup(&state.visible, output.clone())
+            if verb == "move" && id != "" {
+                delete(state, id.clone())
+                add(state, id, destination_workspace.clone())
+            }
+            return activate(state, output, destination_workspace)
+        }
+        if neighbor_id == "" {
+            return ""
+        }
+        if verb == "focus" {
+            state.focus.put(current, neighbor_id.clone())
+            return neighbor_id
+        }
+        horizontal := detail == "left" || detail == "right"
+        before     := detail == "left" || detail == "up"
+        move_near(&mut state.tree, id.clone(), neighbor_id, if horizontal { "h" } else { "v" }, before)
+        state.focus.put(current, id.clone())
+        return id
+    }
+    return ""
+}
+
+func present(state: &State) err {
+    active_workspace := lookup(&state.visible, state.active.clone())
+    failure := io::print(str::join("	", ["active", state.active.clone(), active_workspace]))
+    if failure != noerr {
+        return failure
+    }
+    for display in state.displays.clone() {
+        workspace := lookup(&state.visible, display.clone())
+        failure   := io::print(str::join("	", ["screen", display.clone(), workspace.clone()]))
+        if failure != noerr {
+            return failure
+        }
+        for frame in frames(&state.tree, root(workspace)) {
+            failure := io::print(str::join("	", ["frame", frame.0, display.clone(),
+                    frame.1.to_str(), frame.2.to_str(), frame.3.to_str(), frame.4.to_str()]))
+            if failure != noerr {
+                return failure
+            }
+        }
+    }
+    return noerr
+}
+
+func handle(state: &mut State, parts: &list<str>) err {
+    event      := config::at(parts, 0)
+    first_arg  := config::at(parts, 1)
+    second_arg := config::at(parts, 2)
+    if event == "displays" {
+        set_displays(state, parts.slice(1, parts.len()))
+    } else if event == "clear-pins" {
+        pins: map<str, str>
+        state.pins = pins
+    } else if event == "declare" {
+        number := numbered_prefix(first_arg.clone())
+        if number != "" && number != first_arg {
+            state.names.put(number, first_arg)
+        }
+    } else if event == "pin" {
+        declared := lookup(&state.names, first_arg.clone())
+        state.pins.put(if declared == "" { first_arg } else { declared }, second_arg)
+    } else if event == "auto-back" {
+        state.auto_back = first_arg == "yes"
+    } else if event == "open" {
+        display   := config::at(parts, 3)
+        declared  := lookup(&state.names, second_arg.clone())
+        workspace := second_arg
+        if declared != "" {
+            workspace = declared
+        } else if workspace == "" {
+            workspace = lookup(&state.visible, display.clone())
+        }
+        if workspace != "" && lookup(&state.membership, first_arg.clone()) == "" {
+            attached := on_display(state, workspace.clone(), display)
+            add(state, first_arg, workspace)
+        }
+    } else if event == "close" {
+        delete(state, first_arg)
+    } else if event == "activate" {
+        if state.displays.contains(first_arg.clone()) {
+            state.active = first_arg
+        }
+    } else if event == "reveal" {
+        workspace := lookup(&state.membership, first_arg.clone())
+        display   := lookup(&state.output, workspace.clone())
+        if display != "" {
+            state.focus.put(workspace.clone(), first_arg)
+            focused := activate(state, display, workspace)
+        }
+    } else if event == "focus" {
+        workspace := lookup(&state.membership, first_arg.clone())
+        display   := lookup(&state.output, workspace.clone())
+        if display != "" && lookup(&state.visible, display.clone()) == workspace {
+            state.active = display
+            state.focus.put(workspace, first_arg)
+        }
+    } else if event == "command" {
+        output    := config::at(parts, 3)
+        arguments := parts.slice(4, parts.len())
+        focus     := execute(state, &arguments, first_arg, second_arg, output)
+        if focus != "" {
+            return io::print("raise	" + focus)
+        }
+    }
+    return noerr
+}
+
+func run() err {
+    state   := empty_state()
+    failure := io::print("ready")
+    if failure != noerr {
+        return failure
+    }
+    for {
+        line, failure := io::input()
+        if failure != noerr {
+            return failure
+        }
+        if line == "quit" {
+            break
+        }
+        parts := line.split("	")
+        failure := if config::at(&parts, 0) == "snapshot" { present(&state) } else { handle(&mut state, &parts) }
+        if failure != noerr {
+            return failure
+        }
+        failure := io::print("ready")
+        if failure != noerr {
+            return failure
+        }
+    }
+    return noerr
+}

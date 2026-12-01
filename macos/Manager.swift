@@ -1,0 +1,576 @@
+import AppKit
+import ApplicationServices
+
+final class Manager: NSObject, NSApplicationDelegate {
+    private let core: Core
+    private let readConfiguration: () throws -> Configuration
+    private var configuration: Configuration
+    private var outputNames = [Display]()
+    private var windows: [String: Window] = [:]
+    private var elements: [AXUIElement: String] = [:]
+    private var applications: [pid_t: AXUIElement] = [:]
+    private var visibility: [String: WorkspaceVisibility] = [:]
+    private var parkedFrames: [String: CGRect] = [:]
+    private var pendingVisibility = Set<String>()
+    private var pendingRaise: (id: String, deadline: Date)?
+    private var inspectedInitialWindows = false
+    private var workspaceRows: [(String, String)] = []
+    private var workspaceFrames: [String: CGRect] = [:]
+    private var appliedLayout = AppliedLayout()
+    private var populatedOutputs = Set<String>()
+    private var display = ""
+    private var workspace = ""
+    private var serial = 0
+    private var lastFocus = ""
+    private var lastMouse: CGPoint?
+    private var ignoreFocusUntil = Date.distantPast
+    private var ignoreNativeFocusUntil = Date.distantPast
+    private var timer: Timer?
+    private var eventTap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private var keysDown = Set<CGKeyCode>()
+    private var statusItem: NSStatusItem?
+    private var signals: [DispatchSourceSignal] = []
+    private var restoring = false
+    private let systemAX = AXUIElementCreateSystemWide()
+    private(set) var failed = false
+
+    init(core: Core, configuration: Configuration, readConfiguration: @escaping () throws -> Configuration) {
+        self.core = core
+        self.configuration = configuration
+        self.readConfiguration = readConfiguration
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        do {
+            guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) else {
+                throw TabulaError("Allow Tabula in System Settings → Privacy & Security → Accessibility, then reopen it.")
+            }
+            AXUIElementSetMessagingTimeout(systemAX, 0.15)
+            try installTap()
+            for number in [SIGINT, SIGTERM] {
+                signal(number, SIG_IGN)
+                let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+                source.setEventHandler { NSApp.terminate(nil) }
+                source.resume()
+                signals.append(source)
+            }
+
+            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            try applyOptions()
+            try refreshDisplays()
+            if let point = cursorPosition(), let initial = displayAt(point) {
+                try core.send(["activate", initial.id])
+            }
+            try poll()
+            try snapshot()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
+                self?.perform { try self?.poll() }
+            }
+        } catch {
+            fail(error)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        restore()
+    }
+
+    func restore() {
+        guard !restoring else { return }
+        restoring = true
+        timer?.invalidate()
+        if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: false) }
+        for (id, frame) in parkedFrames {
+            putBack(id, frame: frame)
+        }
+        for (id, state) in visibility where state.ownsMinimization {
+            windows[id]?.element.set(kAXMinimizedAttribute, kCFBooleanFalse)
+        }
+        core.close()
+    }
+
+    private func fail(_ error: Error) {
+        failed = true
+        fputs("Tabula: \(error.localizedDescription)\n", stderr)
+        restore()
+        NSApp.stop(nil)
+        // Wake the AppKit event loop when failure comes from an event source.
+        if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                         timestamp: 0, windowNumber: 0, context: nil,
+                                         subtype: 0, data1: 0, data2: 0) {
+            NSApp.postEvent(event, atStart: true)
+        }
+    }
+
+    private func perform(_ operation: () throws -> Void) {
+        guard !restoring else { return }
+        do {
+            try operation()
+        } catch {
+            fail(error)
+        }
+    }
+
+    private func installTap() throws {
+        let events = [CGEventType.keyDown, .keyUp, .leftMouseDown, .rightMouseDown]
+        let mask = events.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        let callback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            return Unmanaged<Manager>.fromOpaque(userInfo).takeUnretainedValue().receive(type, event)
+        }
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                                         options: .defaultTap, eventsOfInterest: mask, callback: callback,
+                                         userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+            throw TabulaError("Could not register global shortcuts. Check Accessibility and Input Monitoring permissions, then reopen Tabula.")
+        }
+        eventTap = tap
+        tapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        if let tapSource { CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes) }
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            keysDown.removeAll()
+            if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
+        } else if type == .keyUp {
+            if keysDown.remove(Shortcut(event: event).code) != nil { return nil }
+        } else if type == .keyDown {
+            let shortcut = Shortcut(event: event)
+            if let commands = configuration.bindings[shortcut] {
+                let repeatEvent = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                keysDown.insert(shortcut.code)
+                if !repeatEvent {
+                    let point = cursorPosition()
+                    DispatchQueue.main.async { [weak self] in
+                        self?.perform { try self?.run(commands, at: point) }
+                    }
+                }
+                return nil
+            }
+        } else if type == .leftMouseDown || type == .rightMouseDown {
+            let point = event.location
+            DispatchQueue.main.async { [weak self] in
+                self?.perform { try self?.click(on: point) }
+            }
+        }
+        return Unmanaged.passUnretained(event)
+    }
+
+    private func click(on point: CGPoint) throws {
+        guard let clicked = displayAt(point), clicked.id != display else { return }
+        try core.send(["activate", clicked.id])
+        try snapshot(apply: false)
+    }
+
+    private func applyOptions() throws {
+        try core.send(["auto-back", configuration.autoBackAndForth ? "yes" : "no"])
+        for name in configuration.workspaceNames where name.contains(":") {
+            try core.send(["declare", name])
+        }
+    }
+
+    private func refreshDisplays() throws {
+        let attached = Display.connected()
+        guard !attached.isEmpty, attached != outputNames else { return }
+        outputNames = attached
+        try applyPins()
+        try core.send(["displays"] + attached.map(\.id))
+    }
+
+    private func applyPins() throws {
+        try core.send(["clear-pins"])
+        for (workspace, names) in configuration.pins {
+            if let match = Display.resolve(names, from: outputNames.first?.id ?? "", in: outputNames) {
+                try core.send(["pin", workspace, match.id])
+            }
+        }
+    }
+
+    private func displayAt(_ point: CGPoint) -> Display? {
+        outputNames.first { $0.frame.contains(point) }
+    }
+
+    private func displayFor(_ frame: CGRect) -> Display? {
+        let overlapping = outputNames.map { item -> (Display, CGFloat) in
+            let overlap = item.frame.intersection(frame)
+            return (item, overlap.isNull ? 0 : overlap.width * overlap.height)
+        }
+        if let (output, area) = overlapping.max(by: { $0.1 < $1.1 }), area > 0 { return output }
+        return nil
+    }
+
+    private func axApplication(_ pid: pid_t) -> AXUIElement {
+        if let existing = applications[pid] { return existing }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        applications[pid] = app
+        return app
+    }
+
+    private func find(_ element: AXUIElement, pid: pid_t) -> String? {
+        if let id = elements[element] { return id }
+        // Some applications wrap the same window in a new AX element.
+        return windows.first { _, window in
+            window.application.processIdentifier == pid && CFEqual(window.element, element)
+        }?.key
+    }
+
+    private func focusedWindow() -> String {
+        guard let frontmost = NSWorkspace.shared.frontmostApplication,
+              let focused = axApplication(frontmost.processIdentifier).element(kAXFocusedWindowAttribute) else { return "" }
+        return find(focused, pid: frontmost.processIdentifier) ?? ""
+    }
+
+    private func hoveredWindow(at point: CGPoint) -> String {
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(systemAX, Float(point.x), Float(point.y), &hit) == .success,
+           let hit {
+            let candidates = [hit, hit.element(kAXWindowAttribute)].compactMap { $0 }
+            for candidate in candidates {
+                var pid: pid_t = 0
+                if AXUIElementGetPid(candidate, &pid) == .success,
+                   let id = find(candidate, pid: pid), !isHidden(id) {
+                    return id
+                }
+            }
+        }
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return "" }
+        for row in rows {
+            guard row[kCGWindowLayer as String] as? Int == 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  frame.contains(point) else { continue }
+            let title = row[kCGWindowName as String] as? String
+            let matches = windows.filter { id, window in
+                guard window.application.processIdentifier == pid, !isHidden(id),
+                      let actual = window.element.frame else { return false }
+                return abs(actual.minX - frame.minX) < 3 && abs(actual.minY - frame.minY) < 3 &&
+                    abs(actual.width - frame.width) < 3 && abs(actual.height - frame.height) < 3
+            }
+            if matches.count > 1, let title,
+               let match = matches.first(where: { $0.value.element.attribute(kAXTitleAttribute) as? String == title }) {
+                return match.key
+            }
+            if matches.count == 1 { return matches.first?.key ?? "" }
+            let focus = focusedWindow()
+            return matches[focus] == nil ? "" : focus
+        }
+        return ""
+    }
+
+    private func poll() throws {
+        let before = outputNames
+        try refreshDisplays()
+        let displaysChanged = before != outputNames
+        var changed = displaysChanged
+        if displaysChanged { try snapshot(apply: false) }
+        var seen = Set<String>()
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid()
+        }
+        let pids = Set(running.map(\.processIdentifier))
+        applications = applications.filter { pids.contains($0.key) }
+
+        for app in running {
+            let elements = axApplication(app.processIdentifier).attribute(kAXWindowsAttribute) as? [AXUIElement] ?? []
+            for element in elements {
+                if let id = find(element, pid: app.processIdentifier) {
+                    seen.insert(id)
+                    continue
+                }
+                let window = Window(element: element, application: app)
+                guard window.manageable, let frame = element.frame else { continue }
+                let physical = displayFor(frame)?.id ?? outputNames.first?.id ?? ""
+                let origin = inspectedInitialWindows && outputNames.contains { $0.id == display } ? display : physical
+                guard !origin.isEmpty else { continue }
+                serial += 1
+                let id = "win:\(serial)"
+                let properties = window.properties
+                let assigned = configuration.rules.first { $0.matches(properties) }?.workspace ?? ""
+                try core.send(["open", id, assigned, origin])
+                windows[id] = window
+                self.elements[element] = id
+                pendingVisibility.insert(id)
+                seen.insert(id)
+                changed = true
+            }
+        }
+        for (id, window) in windows where !seen.contains(id) {
+            if window.application.isTerminated || window.element.isInvalid {
+                try core.send(["close", id])
+                windows.removeValue(forKey: id)
+                elements.removeValue(forKey: window.element)
+                visibility.removeValue(forKey: id)
+                parkedFrames.removeValue(forKey: id)
+                pendingVisibility.remove(id)
+                changed = true
+            }
+        }
+
+        inspectedInitialWindows = true
+        let actualFocus = focusedWindow()
+        if let pendingRaise, Date() >= pendingRaise.deadline {
+            self.pendingRaise = nil
+        }
+        if actualFocus != lastFocus {
+            lastFocus = actualFocus
+            if !actualFocus.isEmpty, pendingRaise == nil,
+               Date() >= max(ignoreFocusUntil, ignoreNativeFocusUntil) {
+                if parkedFrames[actualFocus] != nil ||
+                    (visibility[actualFocus] == .hidden && windows[actualFocus]?.element.minimized == false) {
+                    visibility.removeValue(forKey: actualFocus)
+                    try core.send(["reveal", actualFocus])
+                    changed = true
+                } else if !isHidden(actualFocus) {
+                    try core.send(["focus", actualFocus])
+                    changed = true
+                }
+            }
+        }
+        let mouse = cursorPosition()
+        defer { lastMouse = mouse }
+        if let mouse, let lastMouse, mouse != lastMouse, configuration.focusFollowsMouse,
+           NSEvent.pressedMouseButtons == 0, Date() >= ignoreFocusUntil, pendingRaise == nil {
+            let hovered = hoveredWindow(at: mouse)
+            if workspaceFrames[hovered] != nil && hovered != actualFocus {
+                try core.send(["focus", hovered])
+                raise(hovered)
+                changed = true
+            } else if let pointingAt = displayAt(mouse), pointingAt.id != display {
+                try core.send(["activate", pointingAt.id])
+                changed = true
+            }
+        }
+        if changed {
+            try snapshot(forceLayout: displaysChanged)
+        } else if !pendingVisibility.isEmpty {
+            render(only: pendingVisibility)
+        }
+    }
+
+    private func run(_ commands: [[String]], at point: CGPoint?) throws {
+        let hovered = point.map(hoveredWindow(at:)) ?? ""
+        for command in commands {
+            let verb = command[0]
+            if verb == "exit" {
+                NSApp.terminate(nil)
+                return
+            }
+            if verb == "reload" {
+                reload()
+                continue
+            }
+            let focused = focusedWindow()
+            if verb == "kill" {
+                windows[focused]?.close()
+                continue
+            }
+            let candidates: [String]
+            if command.starts(with: ["move", "workspace", "to", "output"]) {
+                candidates = Array(command.dropFirst(4))
+            } else if command.starts(with: ["focus", "output"]) {
+                candidates = Array(command.dropFirst(2))
+            } else if ["focus", "move"].contains(verb), let direction = command.dropFirst().first {
+                candidates = [direction]
+            } else {
+                candidates = []
+            }
+            let output = Display.resolve(candidates, from: display, in: outputNames)?.id ?? ""
+            let rows = try core.send(["command", focused, hovered, output] + command)
+            ignoreFocusUntil = Date().addingTimeInterval(0.55)
+            pendingRaise = rows.first { $0.first == "raise" && $0.count == 2 }
+                .map { ($0[1], Date().addingTimeInterval(2)) }
+            try snapshot()
+        }
+    }
+
+    private func snapshot(apply: Bool = true, forceLayout: Bool = false) throws {
+        var updatedFrames: [String: CGRect] = [:]
+        var updatedWorkspaces: [(String, String)] = []
+        var updatedPopulatedOutputs = Set<String>()
+        for row in try core.send(["snapshot"]) {
+            switch row.first {
+            case "active" where row.count == 3:
+                display = row[1]
+                workspace = row[2]
+            case "screen" where row.count == 3:
+                updatedWorkspaces.append((row[1], row[2]))
+            case "frame" where row.count == 7:
+                let values = row.dropFirst(3).compactMap(Double.init)
+                guard values.count == 4, let output = outputNames.first(where: { $0.id == row[2] }) else { continue }
+                let area = output.visible
+                let x = area.minX + (values[0] * area.width / 100_000).rounded()
+                let y = area.minY + (values[1] * area.height / 100_000).rounded()
+                let right = area.minX + ((values[0] + values[2]) * area.width / 100_000).rounded()
+                let bottom = area.minY + ((values[1] + values[3]) * area.height / 100_000).rounded()
+                updatedFrames[row[1]] = CGRect(x: x, y: y, width: right - x, height: bottom - y)
+                updatedPopulatedOutputs.insert(row[2])
+            default:
+                break
+            }
+        }
+        workspaceRows = updatedWorkspaces
+        workspaceFrames = updatedFrames
+        populatedOutputs = updatedPopulatedOutputs
+        if apply {
+            let changed = appliedLayout.update(updatedFrames)
+            render(only: forceLayout ? Set(windows.keys) : changed.union(pendingVisibility))
+        }
+        updateMenu()
+    }
+
+    private func render(only ids: Set<String>) {
+        for id in ids where workspaceFrames[id] != nil {
+            reconcile(id, frame: workspaceFrames[id])
+        }
+        for id in ids where workspaceFrames[id] == nil {
+            reconcile(id, frame: nil)
+        }
+        if let id = pendingRaise?.id {
+            guard workspaceFrames[id] != nil, let window = windows[id] else {
+                pendingRaise = nil
+                return
+            }
+            if !isHidden(id) {
+                pendingRaise = nil
+                if window.element.minimized == false {
+                    ignoreFocusUntil = Date().addingTimeInterval(0.55)
+                    raise(id)
+                }
+            }
+        }
+    }
+
+    private func raise(_ id: String) {
+        guard let window = windows[id] else { return }
+        ignoreNativeFocusUntil = Date().addingTimeInterval(0.55)
+        window.raise()
+    }
+
+    private func reconcile(_ id: String, frame: CGRect?) {
+        pendingVisibility.remove(id)
+        guard let window = windows[id], !window.element.fullScreen else { return }
+
+        var state = visibility[id] ?? .unmanaged
+        let minimized = window.element.minimized
+        if frame == nil, !state.ownsMinimization, minimized == false {
+            if !configuration.animateWorkspaces, park(id, window: window) { return }
+            if let original = parkedFrames[id] {
+                putBack(id, frame: original)
+            }
+        }
+        let change = state.update(visible: frame != nil, minimized: minimized)
+        visibility[id] = state.ownsMinimization ? state : nil
+        if let change {
+            window.element.set(kAXMinimizedAttribute, change == .minimize ? kCFBooleanTrue : kCFBooleanFalse)
+        }
+        if state.inTransition || minimized == nil ||
+            (frame != nil && (parkedFrames[id] != nil || minimized == true)) {
+            pendingVisibility.insert(id)
+        }
+        guard let frame, minimized == false, !state.ownsMinimization else { return }
+        guard let current = window.element.frame else {
+            pendingVisibility.insert(id)
+            return
+        }
+        window.element.setFrame(frame, current: current)
+        if parkedFrames[id] != nil, let updated = window.element.frame,
+           !WindowParking.isOutside(updated, screens: outputNames.map(\.frame)) {
+            parkedFrames.removeValue(forKey: id)
+            pendingVisibility.remove(id)
+        }
+    }
+
+    private func isHidden(_ id: String) -> Bool {
+        parkedFrames[id] != nil || visibility[id]?.ownsMinimization == true
+    }
+
+    private func park(_ id: String, window: Window) -> Bool {
+        guard let current = window.element.frame else {
+            pendingVisibility.insert(id)
+            return true
+        }
+        let screens = outputNames.map(\.frame)
+        if parkedFrames[id] != nil && WindowParking.isOutside(current, screens: screens) {
+            return true
+        }
+        let original = parkedFrames[id] ?? current
+        for position in WindowParking.positions(for: original, screens: screens) {
+            parkedFrames[id] = original
+            window.element.move(to: position)
+            guard let actual = window.element.frame else {
+                pendingVisibility.insert(id)
+                return true
+            }
+            if WindowParking.isOutside(actual, screens: screens) { return true }
+        }
+        return false
+    }
+
+    private func putBack(_ id: String, frame: CGRect) {
+        let point = WindowParking.restoreOrigin(for: frame, screens: outputNames.map(\.frame),
+                                                primary: outputNames.first?.visible)
+        guard let element = windows[id]?.element else { return }
+        element.move(to: point)
+        if let actual = element.frame, !WindowParking.isOutside(actual, screens: outputNames.map(\.frame)) {
+            parkedFrames.removeValue(forKey: id)
+        }
+    }
+
+    private func workspaceLabel(_ name: String) -> String {
+        let parts = name.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, Int(parts[0]) != nil else { return name }
+        let suffix = parts[1].trimmingCharacters(in: .whitespaces)
+        guard !suffix.isEmpty, suffix.allSatisfy({ "IVXLCDM".contains($0) }) else { return name }
+        return suffix
+    }
+
+    private func updateMenu() {
+        let name = workspaceLabel(workspace)
+        let isEmpty = !populatedOutputs.contains(display)
+        let title = workspace.isEmpty ? "Tabula" : "Tabula \(name)" + (isEmpty ? " · Empty" : "")
+        statusItem?.button?.title = title
+        let menu = NSMenu()
+        for (screen, workspace) in workspaceRows {
+            let name = outputNames.first { $0.id == screen }?.name ?? screen
+            let item = NSMenuItem(title: "\(workspaceLabel(workspace)) · \(name)", action: #selector(switchWorkspace(_:)), keyEquivalent: "")
+            item.representedObject = workspace
+            item.target = self
+            item.state = screen == display ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let reload = NSMenuItem(title: "Retabulate", action: #selector(reload), keyEquivalent: "")
+        reload.target = self
+        menu.addItem(reload)
+        menu.addItem(NSMenuItem(title: "Quit Tabula", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        statusItem?.menu = menu
+    }
+
+    @objc private func switchWorkspace(_ item: NSMenuItem) {
+        guard let name = item.representedObject as? String else { return }
+        perform { try run([["workspace", name]], at: nil) }
+    }
+
+    @objc private func reload() {
+        let updated: Configuration
+        do {
+            updated = try readConfiguration()
+        } catch {
+            fputs("Tabula: \(error.localizedDescription)\n", stderr)
+            return
+        }
+        configuration = updated
+        perform {
+            try applyOptions()
+            try applyPins()
+            try core.send(["displays"] + outputNames.map(\.id))
+            try snapshot(forceLayout: true)
+        }
+    }
+}

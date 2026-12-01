@@ -1,0 +1,25 @@
+import CoreGraphics
+
+@main
+struct LayoutTest {
+    static func main() {
+        var layout = AppliedLayout()
+        let left = CGRect(x: 0, y: 0, width: 500, height: 700)
+        let right = CGRect(x: 500, y: 0, width: 500, height: 700)
+        let remote = CGRect(x: 1000, y: 0, width: 900, height: 700)
+        let frames = ["Slack": left, "Browser": right, "Terminal": remote]
+
+        precondition(layout.update(frames) == Set(frames.keys))
+        precondition(layout.update(["Terminal": remote, "Browser": right, "Slack": left]).isEmpty)
+
+        // Switching a workspace on one display only touches that display's windows.
+        let switched = ["Editor": left, "Terminal": remote]
+        precondition(layout.update(switched) == ["Slack", "Browser", "Editor"])
+        precondition(layout.update(switched).isEmpty)
+
+        // A real split change still applies the new geometry.
+        let expanded = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        precondition(layout.update(["Editor": expanded, "Terminal": remote]) == ["Editor"])
+        print("Layout tests passed")
+    }
+}
