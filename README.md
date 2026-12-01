@@ -2,31 +2,20 @@
 
 Tabula is a macOS tiling window manager driven by an i3 config. Pleb parses the config and maintains the workspace and split trees. The macOS host uses Swift, AppKit, Quartz, and Accessibility to receive shortcuts, identify windows, and apply the layout.
 
-## Build and run
+## Run
 
-Use the included Apple silicon Pleb compiler, Rust with a working host linker, and Xcode Command Line Tools. Set `PLEB=/path/to/pleb` when using a different compatible Pleb compiler.
-
-```sh
-./build.sh
-open build/Tabula.app
-```
+Download the Apple silicon app from [GitHub Releases](https://github.com/MYAN-DEVELOPMENTS/tabula/releases). Extract the archive and open Tabula.
 
 Enable Tabula in **System Settings → Privacy & Security → Accessibility**, then reopen it. If macOS requests Input Monitoring for global shortcuts, enable that permission too. Choose **Retabulate** in the menu bar to reload the config and reapply the layout. Quitting restores windows hidden by Tabula.
 
-The default build is ad hoc signed. macOS ties its Accessibility approval to that exact build. After replacing an ad hoc build, remove the old **Tabula** entry from Accessibility using **−**, add the current app using **+**, and reopen it.
-
-To keep the app's identity across rebuilds, use the same macOS code-signing identity for each build. List the available identities with `security find-identity -v -p codesigning`, then pass the identity to the build script.
-
-```sh
-TABULA_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./build.sh
-```
+The downloadable app is ad hoc signed. macOS ties its Accessibility approval to that exact build. After replacing an ad hoc build, remove the old **Tabula** entry from Accessibility using **−**, add the current app using **+**, and reopen it.
 
 Tabula reads `$XDG_CONFIG_HOME/i3/config` or `~/.config/i3/config`, then `~/.i3/config`, then its bundled [i3 config](config/i3.config). Pass `--config` to use another file. These commands check config compatibility and list macOS output names without starting window management.
 
 ```sh
-build/Tabula.app/Contents/MacOS/Tabula --check-config --config ./config/i3.config
-build/Tabula.app/Contents/MacOS/Tabula --list-outputs
-open build/Tabula.app --args --config /absolute/path/to/i3/config
+./Tabula.app/Contents/MacOS/Tabula --check-config
+./Tabula.app/Contents/MacOS/Tabula --list-outputs
+open ./Tabula.app --args --config /absolute/path/to/i3/config
 ```
 
 ## Bundled shortcuts
@@ -69,16 +58,3 @@ Output names accept macOS display names and IDs, `primary`, `secondary` (the fir
 Tabula handles ordinary `set`, `bindsym`, `assign`, `workspace … output`, and `for_window … move … workspace` directives. It supports horizontal and vertical tiling, keyboard focus and moves, `focus output`, `focus_follows_mouse`, and `workspace_auto_back_and_forth` per output. `--check-config` reports skipped directives and bindings. Config includes, binding modes, shell commands, stacking, and tabbed layouts are currently outside this implementation. See the [i3 User’s Guide](https://i3wm.org/docs/userguide.html) for the source syntax.
 
 Tabula workspaces run inside the macOS desktop. Workspace animations are off by default. Tabula moves inactive windows out of view and restores their positions when you switch back. If an app or display arrangement prevents this, Tabula uses macOS minimization for that window. Add `tabula_animations yes` to use macOS Dock transitions for all workspace changes. Native full-screen windows and non-resizable windows are outside its tiling set. Apps may enforce their own minimum window sizes.
-
-## Verify
-
-```sh
-./pleb check main.pleb
-python3 tests/core.py build/Tabula.app/Contents/MacOS/tabula-core
-swiftc -module-cache-path build/modules macos/WorkspaceVisibility.swift tests/VisibilityTest.swift -o build/visibility-test
-build/visibility-test
-swiftc -module-cache-path build/modules macos/WindowParking.swift tests/ParkingTest.swift -o build/parking-test
-build/parking-test
-swiftc -module-cache-path build/modules macos/AppliedLayout.swift tests/LayoutTest.swift -o build/layout-test
-build/layout-test
-```
