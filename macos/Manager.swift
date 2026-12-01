@@ -14,6 +14,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     private var parkedFrames: [String: CGRect] = [:]
     private var pendingVisibility = Set<String>()
     private var pendingFrames: [String: FrameRetry] = [:]
+    private var presence: [String: WindowPresence] = [:]
     private var pendingRaise: (id: String, deadline: Date)?
     private var inspectedInitialWindows = false
     private var workspaceRows: [(String, String)] = []
@@ -275,6 +276,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         var layoutChanged = displaysChanged
         if displaysChanged { try snapshot(apply: false) }
         var seen = Set<String>()
+        var surveyed = Set<pid_t>()
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid()
         }
@@ -282,7 +284,9 @@ final class Manager: NSObject, NSApplicationDelegate {
         applications = applications.filter { pids.contains($0.key) }
 
         for app in running {
-            let elements = axApplication(app.processIdentifier).attribute(kAXWindowsAttribute) as? [AXUIElement] ?? []
+            let pid = app.processIdentifier
+            guard let elements = axApplication(pid).attribute(kAXWindowsAttribute) as? [AXUIElement] else { continue }
+            surveyed.insert(pid)
             for element in elements {
                 if let id = find(element, pid: app.processIdentifier) {
                     seen.insert(id)
@@ -315,11 +319,15 @@ final class Manager: NSObject, NSApplicationDelegate {
                 parkedFrames.removeValue(forKey: id)
                 pendingVisibility.remove(id)
                 pendingFrames.removeValue(forKey: id)
+                presence.removeValue(forKey: id)
                 layoutChanged = true
                 changed = true
             }
         }
 
+        let (presenceChanged, resumed) = try refreshWindowPresence(seen: seen, surveyed: surveyed)
+        layoutChanged = layoutChanged || presenceChanged
+        changed = changed || presenceChanged
         inspectedInitialWindows = true
         let actualFocus = focusedWindow()
         if let pendingRaise, Date() >= pendingRaise.deadline {
@@ -329,7 +337,7 @@ final class Manager: NSObject, NSApplicationDelegate {
             lastFocus = actualFocus
             if !actualFocus.isEmpty, pendingRaise == nil,
                Date() >= max(ignoreFocusUntil, ignoreNativeFocusUntil) {
-                if parkedFrames[actualFocus] != nil ||
+                if resumed.contains(actualFocus) || parkedFrames[actualFocus] != nil ||
                     (visibility[actualFocus] == .hidden && windows[actualFocus]?.element.minimized == false) {
                     visibility.removeValue(forKey: actualFocus)
                     try core.send(["reveal", actualFocus])
@@ -346,7 +354,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         if let mouse, let lastMouse, mouse != lastMouse, configuration.focusFollowsMouse,
            NSEvent.pressedMouseButtons == 0, Date() >= ignoreFocusUntil, pendingRaise == nil {
             let hovered = hoveredWindow(at: mouse)
-            if workspaceFrames[hovered] != nil && hovered != actualFocus {
+            if workspaceFrames[hovered] != nil && !isHidden(hovered) && hovered != actualFocus {
                 try core.send(["focus", hovered])
                 raise(hovered)
                 changed = true
@@ -466,7 +474,8 @@ final class Manager: NSObject, NSApplicationDelegate {
 
     private func reconcile(_ id: String, frame: CGRect?) {
         pendingVisibility.remove(id)
-        guard let window = windows[id], !window.element.fullScreen else { return }
+        guard let window = windows[id], presence[id]?.suspended != true,
+              !window.element.fullScreen else { return }
 
         var state = visibility[id] ?? .unmanaged
         let minimized = window.element.minimized
@@ -520,7 +529,57 @@ final class Manager: NSObject, NSApplicationDelegate {
     }
 
     private func isHidden(_ id: String) -> Bool {
+        presence[id]?.suspended == true || hiddenByTabula(id)
+    }
+
+    private func hiddenByTabula(_ id: String) -> Bool {
         parkedFrames[id] != nil || visibility[id]?.ownsMinimization == true
+    }
+
+    private func refreshWindowPresence(seen: Set<String>, surveyed: Set<pid_t>) throws -> (Bool, Set<String>) {
+        var serverWindows: [pid_t: [WindowServerEntry]]?
+        var changed = false
+        var resumed = Set<String>()
+        for (id, window) in windows {
+            var state = presence[id] ?? WindowPresence()
+            let pid = window.application.processIdentifier
+            let unavailable: Bool?
+            if window.application.isHidden {
+                unavailable = true
+            } else if hiddenByTabula(id) {
+                // Our off-screen and minimized windows remain on their workspace.
+                unavailable = false
+            } else if !seen.contains(id) {
+                unavailable = surveyed.contains(pid) ? true : nil
+            } else if let minimized = window.element.minimized {
+                if minimized || window.element.fullScreen {
+                    unavailable = true
+                } else if pendingFrames[id] == nil,
+                          workspaceFrames[id] != nil || pendingVisibility.contains(id) || state.suspended,
+                          let bounds = window.element.frame {
+                    if serverWindows == nil { serverWindows = WindowServerEntry.read() }
+                    let onScreen = WindowServerEntry.onScreen(bounds, in: serverWindows?[pid] ?? [])
+                    unavailable = onScreen == false
+                } else {
+                    unavailable = false
+                }
+            } else {
+                unavailable = nil
+            }
+            let updated = state.observe(unavailable: unavailable)
+            presence[id] = state
+            guard updated else { continue }
+            try core.send([state.suspended ? "suspend" : "resume", id])
+            if state.suspended {
+                pendingVisibility.remove(id)
+                pendingFrames.removeValue(forKey: id)
+            } else {
+                resumed.insert(id)
+                pendingVisibility.insert(id)
+            }
+            changed = true
+        }
+        return (changed, resumed)
     }
 
     private func park(_ id: String, window: Window) -> Bool {

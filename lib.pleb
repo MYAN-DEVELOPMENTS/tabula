@@ -23,6 +23,7 @@ struct State {
     workspaces:     list<str>,
     membership:     map<str, str>,
     focus:          map<str, str>,
+    suspended:      map<str, bool>,
     auto_back:      bool,
 }
 
@@ -281,10 +282,11 @@ func empty_state() State {
     workspaces: list<str>
     membership: map<str, str>
     focus: map<str, str>
+    suspended: map<str, bool>
     return State{tree: empty(), displays: displays, active: "", output: output,
             manual_outputs: manual_outputs,
             visible: visible, previous: previous, pins: pins, names: names, workspaces: workspaces,
-            membership: membership, focus: focus, auto_back: false}
+            membership: membership, focus: focus, suspended: suspended, auto_back: false}
 }
 
 func root(workspace: str) str {
@@ -396,6 +398,7 @@ func delete(state: &mut State, id: str) {
     }
     remove(&mut state.tree, id.clone())
     membership := state.membership.delete(id.clone())
+    suspension := state.suspended.delete(id.clone())
     if lookup(&state.focus, workspace.clone()) == id {
         next := first(&state.tree, root(workspace.clone()))
         state.focus.put(workspace, next)
@@ -409,20 +412,36 @@ func activate(state: &mut State, display: str, workspace: str) str {
         state.visible.put(display.clone(), workspace.clone())
     }
     state.active = display
-    return selected_for(&state.focus, &state.membership, &state.tree, workspace)
+    return selected_for(&state.focus, &state.membership, &state.tree, &state.suspended, workspace)
+}
+
+# Keep the original split tree so a resumed window returns to its tile.
+func tiled_tree(tree: &Tree, suspended: &map<str, bool>) Tree {
+    visible := Tree{children: tree.children.clone(), parent: tree.parent.clone(),
+            axes: tree.axes.clone(), serial: tree.serial.clone()}
+    for id in suspended.keys() {
+        remove(&mut visible, id)
+    }
+    return visible
 }
 
 func selected_for(
     focus:      &map<str, str>,
     membership: &map<str, str>,
     tree:       &Tree,
+    suspended:  &map<str, bool>,
     workspace:  str
 ) str {
     id := lookup(focus, workspace.clone())
-    if id != "" && lookup(membership, id.clone()) == workspace {
+    if id != "" && lookup(membership, id.clone()) == workspace &&
+            !suspended.get(id.clone()).is_some {
         return id
     }
-    return first(tree, root(workspace))
+    if suspended.len() == 0 {
+        return first(tree, root(workspace))
+    }
+    visible := tiled_tree(tree, suspended)
+    return first(&visible, root(workspace))
 }
 
 func numbered_prefix(name: str) str {
@@ -467,8 +486,10 @@ func execute(state: &mut State, parts: &list<str>, focused: str, hovered: str, o
     if current == "" {
         return ""
     }
-    id := if lookup(&state.membership, focused.clone()) == current { focused } else {
-        selected_for(&state.focus, &state.membership, &state.tree, current.clone())
+    id := if lookup(&state.membership, focused.clone()) == current &&
+            !state.suspended.get(focused.clone()).is_some { focused } else {
+        selected_for(&state.focus, &state.membership, &state.tree, &state.suspended,
+                current.clone())
     }
     if verb == "workspace" {
         target := destination(&state.names, parts, 1)
@@ -514,7 +535,8 @@ func execute(state: &mut State, parts: &list<str>, focused: str, hovered: str, o
                     return move_workspace(state, current, source, output)
                 }
                 target := destination(&state.names, parts, index + 1)
-                window := if lookup(&state.membership, hovered.clone()) != "" { hovered } else { id.clone() }
+                window := if lookup(&state.membership, hovered.clone()) != "" &&
+                        !state.suspended.get(hovered.clone()).is_some { hovered } else { id.clone() }
                 origin := lookup(&state.membership, window.clone())
                 if target == "" || origin == "" || origin == target {
                     return ""
@@ -525,7 +547,8 @@ func execute(state: &mut State, parts: &list<str>, focused: str, hovered: str, o
                 delete(state, window.clone())
                 add(state, window, target)
                 if moved_focus {
-                    return selected_for(&state.focus, &state.membership, &state.tree, current)
+                    return selected_for(&state.focus, &state.membership, &state.tree,
+                            &state.suspended, current)
                 }
                 return ""
             }
@@ -535,7 +558,8 @@ func execute(state: &mut State, parts: &list<str>, focused: str, hovered: str, o
         if detail != "left" && detail != "right" && detail != "up" && detail != "down" {
             return ""
         }
-        neighbor_id := neighbor(&state.tree, root(current.clone()), id.clone(), detail.clone())
+        visible     := tiled_tree(&state.tree, &state.suspended)
+        neighbor_id := neighbor(&visible, root(current.clone()), id.clone(), detail.clone())
         if neighbor_id == "" && state.displays.contains(output.clone()) && output != source {
             destination_workspace := lookup(&state.visible, output.clone())
             if verb == "move" && id != "" {
@@ -566,13 +590,21 @@ func present(state: &State) err {
     if failure != noerr {
         return failure
     }
+    if state.suspended.len() == 0 {
+        return present_layout(state, &state.tree)
+    }
+    visible := tiled_tree(&state.tree, &state.suspended)
+    return present_layout(state, &visible)
+}
+
+func present_layout(state: &State, tree: &Tree) err {
     for display in state.displays.clone() {
         workspace := lookup(&state.visible, display.clone())
         failure   := io::print(str::join("	", ["screen", display.clone(), workspace.clone()]))
         if failure != noerr {
             return failure
         }
-        for frame in frames(&state.tree, root(workspace)) {
+        for frame in frames(tree, root(workspace)) {
             failure := io::print(str::join("	", ["frame", frame.0, display.clone(),
                     frame.1.to_str(), frame.2.to_str(), frame.3.to_str(), frame.4.to_str()]))
             if failure != noerr {
@@ -617,6 +649,12 @@ func handle(state: &mut State, parts: &list<str>) err {
         }
     } else if event == "close" {
         delete(state, first_arg)
+    } else if event == "suspend" {
+        if lookup(&state.membership, first_arg.clone()) != "" {
+            state.suspended.put(first_arg, true)
+        }
+    } else if event == "resume" {
+        suspension := state.suspended.delete(first_arg)
     } else if event == "activate" {
         if state.displays.contains(first_arg.clone()) {
             state.active = first_arg
@@ -631,7 +669,8 @@ func handle(state: &mut State, parts: &list<str>) err {
     } else if event == "focus" {
         workspace := lookup(&state.membership, first_arg.clone())
         display   := lookup(&state.output, workspace.clone())
-        if display != "" && lookup(&state.visible, display.clone()) == workspace {
+        if display != "" && lookup(&state.visible, display.clone()) == workspace &&
+                !state.suspended.get(first_arg.clone()).is_some {
             state.active = display
             state.focus.put(workspace, first_arg)
         }

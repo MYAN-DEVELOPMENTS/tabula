@@ -231,6 +231,30 @@ def focus_does_not_retile(executable):
         assert core.snapshot() == (("main", "1"), screens, frames)
 
 
+def suspended_windows_keep_their_tiles(executable):
+    with Core(executable) as core:
+        core.exchange("end-config\t")
+        core.request("displays", "monitor")
+        core.request("open", "win:zen", "", "monitor")
+        core.request("open", "win:orbstack", "", "monitor")
+        core.command("split", "v", focus="win:orbstack")
+        core.request("open", "win:subtile", "", "monitor")
+        full = core.snapshot()
+        assert full[2]["win:zen"][1:] == ("0", "0", "50000", "100000")
+
+        core.request("suspend", "win:orbstack")
+        assert core.snapshot()[2]["win:subtile"][1:] == ("50000", "0", "50000", "100000")
+        core.request("suspend", "win:subtile")
+        assert core.snapshot()[2] == {"win:zen": ("monitor", "0", "0", "100000", "100000")}
+        assert not core.command("focus", "right", focus="win:zen")
+        core.command("workspace", "2")
+        assert core.command("workspace", "1") == [("raise", "win:zen")]
+
+        core.request("resume", "win:orbstack")
+        core.request("resume", "win:subtile")
+        assert core.snapshot() == full
+
+
 if __name__ == "__main__":
     executable = str(Path(sys.argv[1]).resolve())
     workspace_flow(executable)
@@ -238,4 +262,5 @@ if __name__ == "__main__":
     single_display_switch(executable)
     default_display_split(executable)
     focus_does_not_retile(executable)
+    suspended_windows_keep_their_tiles(executable)
     print("Pleb core integration passed")
