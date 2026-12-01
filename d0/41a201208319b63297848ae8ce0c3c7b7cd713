@@ -1,0 +1,24 @@
+.gitignore
+  s_1009014bd5d82d::t_2a55093b9b5f96 3
+pleb.toml
+  s_1009014bd5d82d::t_c78dfc9be975d6 3
+README.md
+  s_1009014bd5d82d::t_296d0e7c9b5d70 5,7
+  s_1009014bd5d82d::t_882f07fa738ee0 11,16-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d041a201208319b63297848ae8ce0c3c7b7cd713",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
