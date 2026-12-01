@@ -1,0 +1,59 @@
+.gitignore
+  s_1009014bd5d82d::t_c1441928d03f1c 1-2
+README.md
+  s_1009014bd5d82d::t_882f07fa738ee0 1-84
+build.sh
+  s_1009014bd5d82d::t_92604a141e8046 1-39
+config.pleb
+  s_1009014bd5d82d::t_5254e601cf53bf 1-227
+config/i3.config
+  s_1009014bd5d82d::t_03ddda7ac27286 1-74
+lib.pleb
+  s_1009014bd5d82d::t_9a52509e56b56d 1-674
+macos/Accessibility.swift
+  s_1009014bd5d82d::t_e47fa73cbd107f 1-103
+macos/AppliedLayout.swift
+  s_1009014bd5d82d::t_fab29f5d72dbae 1-12
+macos/Display.swift
+  s_1009014bd5d82d::t_e1472cb53254ce 1-69
+macos/Info.plist
+  s_1009014bd5d82d::t_850851729a8b06 1-26
+macos/Keyboard.swift
+  s_1009014bd5d82d::t_07fdcbc3514c8d 1-92
+macos/Manager.swift
+  s_1009014bd5d82d::t_4e2ea8d6be4df0 1-576
+macos/Protocol.swift
+  s_1009014bd5d82d::t_32bcb4ed77a704 1-179
+macos/WindowParking.swift
+  s_1009014bd5d82d::t_fec29575a362a5 1-36
+macos/WorkspaceVisibility.swift
+  s_1009014bd5d82d::t_1fc04d38cf5cd9 1-46
+macos/main.swift
+  s_1009014bd5d82d::t_ce15d666bd942a 1-88
+main.pleb
+  s_1009014bd5d82d::t_6726a53070541e 1-10
+tests/LayoutTest.swift
+  s_1009014bd5d82d::t_880be720e180cf 1-25
+tests/ParkingTest.swift
+  s_1009014bd5d82d::t_abd468acb6f77c 1-35
+tests/VisibilityTest.swift
+  s_1009014bd5d82d::t_065e067210ba46 1-41
+tests/core.py
+  s_1009014bd5d82d::t_01908c860de50c 1-241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "43cf45809ac2ef12955783204fa23ed0a3717529",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
