@@ -20,6 +20,20 @@ struct LayoutTest {
         // A real split change still applies the new geometry.
         let expanded = CGRect(x: 0, y: 0, width: 1000, height: 700)
         precondition(layout.update(["Editor": expanded, "Terminal": remote]) == ["Editor"])
-        print("Layout tests passed")
+        let partiallyMoved = CGRect(x: 100, y: 0, width: 650, height: 700)
+        var retry = FrameRetry()
+        precondition(retry.shouldRetry(actual: partiallyMoved, target: right))
+        precondition(!retry.shouldRetry(actual: right.offsetBy(dx: 1, dy: 0), target: right))
+
+        var appMinimumSize = FrameRetry()
+        for _ in 0..<3 {
+            precondition(appMinimumSize.shouldRetry(actual: partiallyMoved, target: right))
+        }
+        precondition(!appMinimumSize.shouldRetry(actual: partiallyMoved, target: right))
+
+        var delayedAccessibility = FrameRetry()
+        precondition(delayedAccessibility.shouldRetry(actual: nil, target: right))
+        precondition(!delayedAccessibility.shouldRetry(actual: right, target: right))
+        print("Layout and frame recovery tests passed")
     }
 }

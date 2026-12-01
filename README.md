@@ -2,13 +2,41 @@
 
 Tabula is a macOS tiling window manager driven by an i3 config. Pleb parses the config and maintains the workspace and split trees. The macOS host uses Swift, AppKit, Quartz, and Accessibility to receive shortcuts, identify windows, and apply the layout.
 
-## Run
+## Install with Homebrew
+
+```sh
+brew tap myan-developments/tabula
+brew install myan-developments/tabula/tabula
+open "$(brew --prefix tabula)/libexec/Tabula.app"
+```
+
+If Homebrew asks you to trust the formula, run `brew trust --formula myan-developments/tabula/tabula` and retry the install. Open the installed app once to grant Accessibility access, then quit it from the menu bar before starting the service.
+
+```sh
+brew services start tabula
+brew services info tabula
+brew services stop tabula
+```
+
+Run those commands as your macOS user. Tabula starts in your graphical session at login.
+
+## Run the downloaded app
 
 Download the Apple silicon app from [GitHub Releases](https://github.com/MYAN-DEVELOPMENTS/tabula/releases). Extract the archive and open Tabula.
 
 Enable Tabula in **System Settings → Privacy & Security → Accessibility**, then reopen it. If macOS requests Input Monitoring for global shortcuts, enable that permission too. Choose **Retabulate** in the menu bar to reload the config and reapply the layout. Quitting restores windows hidden by Tabula.
 
 The downloadable app is ad hoc signed. macOS ties its Accessibility approval to that exact build. After replacing an ad hoc build, remove the old **Tabula** entry from Accessibility using **−**, add the current app using **+**, and reopen it.
+
+For a ZIP install, move Tabula.app to Applications and grant Accessibility before registering the login service. Quit the app from the menu bar before running these commands.
+
+```sh
+/Applications/Tabula.app/Contents/MacOS/Tabula install
+/Applications/Tabula.app/Contents/MacOS/Tabula status
+/Applications/Tabula.app/Contents/MacOS/Tabula uninstall
+```
+
+Use the Homebrew service commands for a Homebrew install. If a service exits at startup, `tabula --check-access` checks whether macOS recognizes the installed app's Accessibility grant. For a ZIP install, run `--check-access` with the full executable path shown above. The Homebrew service logs to `$(brew --prefix)/var/log/tabula.log`. The ZIP login service logs to `~/Library/Logs/Tabula.log`.
 
 Tabula reads `$XDG_CONFIG_HOME/i3/config` or `~/.config/i3/config`, then `~/.i3/config`, then its bundled [i3 config](config/i3.config). Pass `--config` to use another file. These commands check config compatibility and list macOS output names without starting window management.
 

@@ -3,6 +3,7 @@ import ApplicationServices
 
 final class Manager: NSObject, NSApplicationDelegate {
     private let core: Core
+    private let promptForAccess: Bool
     private let readConfiguration: () throws -> Configuration
     private var configuration: Configuration
     private var outputNames = [Display]()
@@ -12,6 +13,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     private var visibility: [String: WorkspaceVisibility] = [:]
     private var parkedFrames: [String: CGRect] = [:]
     private var pendingVisibility = Set<String>()
+    private var pendingFrames: [String: FrameRetry] = [:]
     private var pendingRaise: (id: String, deadline: Date)?
     private var inspectedInitialWindows = false
     private var workspaceRows: [(String, String)] = []
@@ -35,15 +37,17 @@ final class Manager: NSObject, NSApplicationDelegate {
     private let systemAX = AXUIElementCreateSystemWide()
     private(set) var failed = false
 
-    init(core: Core, configuration: Configuration, readConfiguration: @escaping () throws -> Configuration) {
+    init(core: Core, configuration: Configuration, promptForAccess: Bool,
+         readConfiguration: @escaping () throws -> Configuration) {
         self.core = core
+        self.promptForAccess = promptForAccess
         self.configuration = configuration
         self.readConfiguration = readConfiguration
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
-            guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) else {
+            guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": promptForAccess] as CFDictionary) else {
                 throw TabulaError("Allow Tabula in System Settings → Privacy & Security → Accessibility, then reopen it.")
             }
             AXUIElementSetMessagingTimeout(systemAX, 0.15)
@@ -122,7 +126,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                                          options: .defaultTap, eventsOfInterest: mask, callback: callback,
                                          userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+            if promptForAccess && !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
             throw TabulaError("Could not register global shortcuts. Check Accessibility and Input Monitoring permissions, then reopen Tabula.")
         }
         eventTap = tap
@@ -268,6 +272,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         try refreshDisplays()
         let displaysChanged = before != outputNames
         var changed = displaysChanged
+        var layoutChanged = displaysChanged
         if displaysChanged { try snapshot(apply: false) }
         var seen = Set<String>()
         let running = NSWorkspace.shared.runningApplications.filter {
@@ -297,6 +302,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 self.elements[element] = id
                 pendingVisibility.insert(id)
                 seen.insert(id)
+                layoutChanged = true
                 changed = true
             }
         }
@@ -308,6 +314,8 @@ final class Manager: NSObject, NSApplicationDelegate {
                 visibility.removeValue(forKey: id)
                 parkedFrames.removeValue(forKey: id)
                 pendingVisibility.remove(id)
+                pendingFrames.removeValue(forKey: id)
+                layoutChanged = true
                 changed = true
             }
         }
@@ -325,6 +333,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                     (visibility[actualFocus] == .hidden && windows[actualFocus]?.element.minimized == false) {
                     visibility.removeValue(forKey: actualFocus)
                     try core.send(["reveal", actualFocus])
+                    layoutChanged = true
                     changed = true
                 } else if !isHidden(actualFocus) {
                     try core.send(["focus", actualFocus])
@@ -346,6 +355,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 changed = true
             }
         }
+        if !layoutChanged { verifyFrames() }
         if changed {
             try snapshot(forceLayout: displaysChanged)
         } else if !pendingVisibility.isEmpty {
@@ -419,7 +429,9 @@ final class Manager: NSObject, NSApplicationDelegate {
         populatedOutputs = updatedPopulatedOutputs
         if apply {
             let changed = appliedLayout.update(updatedFrames)
-            render(only: forceLayout ? Set(windows.keys) : changed.union(pendingVisibility))
+            let affected = forceLayout ? Set(windows.keys) : changed
+            for id in affected { pendingFrames.removeValue(forKey: id) }
+            render(only: affected.union(pendingVisibility))
         }
         updateMenu()
     }
@@ -478,11 +490,32 @@ final class Manager: NSObject, NSApplicationDelegate {
             pendingVisibility.insert(id)
             return
         }
-        window.element.setFrame(frame, current: current)
+        if FrameRetry.needsUpdate(current, frame) {
+            window.element.setFrame(frame, current: current)
+            if pendingFrames[id] == nil { pendingFrames[id] = FrameRetry() }
+        }
         if parkedFrames[id] != nil, let updated = window.element.frame,
            !WindowParking.isOutside(updated, screens: outputNames.map(\.frame)) {
             parkedFrames.removeValue(forKey: id)
             pendingVisibility.remove(id)
+        }
+    }
+
+    private func verifyFrames() {
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        for (id, var retry) in pendingFrames {
+            guard let target = workspaceFrames[id], let element = windows[id]?.element,
+                  !element.fullScreen, element.minimized == false, !isHidden(id) else {
+                pendingFrames.removeValue(forKey: id)
+                continue
+            }
+            let actual = element.frame
+            guard retry.shouldRetry(actual: actual, target: target) else {
+                pendingFrames.removeValue(forKey: id)
+                continue
+            }
+            pendingFrames[id] = retry
+            if let actual { element.setFrame(target, current: actual) }
         }
     }
 

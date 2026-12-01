@@ -43,11 +43,11 @@ extension AXUIElement {
 
     func setFrame(_ frame: CGRect, current: CGRect) {
         var size = frame.size
-        if abs(current.width - frame.width) > 1 || abs(current.height - frame.height) > 1,
-           let value = AXValueCreate(.cgSize, &size) {
+        let resizing = abs(current.width - frame.width) > 1 || abs(current.height - frame.height) > 1
+        if resizing, let value = AXValueCreate(.cgSize, &size) {
             set(kAXSizeAttribute, value)
         }
-        if abs(current.minX - frame.minX) > 1 || abs(current.minY - frame.minY) > 1 {
+        if resizing || abs(current.minX - frame.minX) > 1 || abs(current.minY - frame.minY) > 1 {
             move(to: frame.origin)
         }
     }

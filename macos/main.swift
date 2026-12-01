@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Darwin
 
 func run() throws -> Int32 {
@@ -7,6 +8,9 @@ func run() throws -> Int32 {
     var explicitConfig: String?
     var check = false
     var list = false
+    var service = false
+    var checkAccess = false
+    var serviceCommand: String?
     var index = 0
     while index < arguments.count {
         switch arguments[index] {
@@ -18,13 +22,50 @@ func run() throws -> Int32 {
             check = true
         case "--list-outputs":
             list = true
+        case "--check-access":
+            checkAccess = true
+        case "--service":
+            service = true
+        case "install", "uninstall", "status":
+            guard serviceCommand == nil else { throw TabulaError("Use one service command at a time.") }
+            serviceCommand = arguments[index]
         case "--help", "-h":
             print("Usage: Tabula [--config path] [--check-config | --list-outputs]")
+            print("       Tabula --check-access")
+            print("       Tabula install [--config path] | uninstall | status")
             return 0
         default:
             throw TabulaError("Unknown argument \(arguments[index]).")
         }
         index += 1
+    }
+    if let serviceCommand {
+        guard !check, !checkAccess, !list, !service, explicitConfig == nil || serviceCommand == "install",
+              let executable = Bundle.main.executableURL else {
+            throw TabulaError("Invalid arguments for the Tabula login service.")
+        }
+        let config = explicitConfig.map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath).standardizedFileURL }
+        if let config, !FileManager.default.isReadableFile(atPath: config.path) {
+            throw TabulaError("Cannot read the service config at \(config.path).")
+        }
+        let agent = LoginService(home: FileManager.default.homeDirectoryForCurrentUser,
+                                 executable: executable.resolvingSymlinksInPath(), config: config)
+        switch serviceCommand {
+        case "install":
+            try agent.install()
+            print("Tabula login service registered.")
+        case "uninstall":
+            try agent.uninstall()
+            print("Tabula login service removed.")
+        default:
+            print(agent.isLoaded ? "Tabula login service is loaded." : "Tabula login service is not loaded.")
+        }
+        return 0
+    }
+    if checkAccess {
+        guard AXIsProcessTrusted() else { throw TabulaError("Accessibility approval is required for this copy of Tabula.") }
+        print("Accessibility access is granted.")
+        return 0
     }
     if list {
         guard CGSessionCopyCurrentDictionary() != nil else {
@@ -57,6 +98,14 @@ func run() throws -> Int32 {
         return configuration
     }
 
+    let instance: InstanceLock?
+    if check {
+        instance = nil
+    } else {
+        guard getuid() != 0 else { throw TabulaError("Run Tabula as your macOS user.") }
+        guard let lock = try InstanceLock(home: home) else { return 0 }
+        instance = lock
+    }
     let core = try Core(executable: engine)
     let configuration = try configure(core)
     if check {
@@ -70,12 +119,12 @@ func run() throws -> Int32 {
     }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    let manager = Manager(core: core, configuration: configuration) {
+    let manager = Manager(core: core, configuration: configuration, promptForAccess: !service) {
         let temporary = try Core(executable: engine)
         return try configure(temporary)
     }
     app.delegate = manager
-    app.run()
+    withExtendedLifetime(instance) { app.run() }
     manager.restore()
     return manager.failed ? 1 : 0
 }
