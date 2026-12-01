@@ -1,0 +1,37 @@
+README.md
+  s_1009014bd5d82d::t_83d942ad157e2a 5-23,31-40
+macos/Accessibility.swift
+  s_1009014bd5d82d::t_751f9eacdec70b 46-47,50
+macos/AppliedLayout.swift
+  s_1009014bd5d82d::t_76e825f9cfc6fd 13-27
+macos/Info.plist
+  s_1009014bd5d82d::t_f4dc3d5de5069c 16,18
+macos/LoginService.swift
+  s_1009014bd5d82d::t_b548edce90c4d2 1-105
+macos/Manager.swift
+  s_1009014bd5d82d::t_d0696ae210bcd9 6,16,40-41,43,50,129,275,305,317-318,336,358,432-434,493-496,504-521
+macos/main.swift
+  s_1009014bd5d82d::t_7653c60c0eb4f1 2,11-13,25-31,34-35,42-69,101-108,122,127
+pleb.toml
+  s_1009014bd5d82d::t_44b8e4a3adbbce 3
+tests/LayoutTest.swift
+  s_1009014bd5d82d::t_d4a8f7f24ae7fa 23-37
+tests/LoginServiceTest.swift
+  s_1009014bd5d82d::t_cfedf29fb80854 1-27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae17c8d0729632ae963dcb2348e83218040317dd",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
