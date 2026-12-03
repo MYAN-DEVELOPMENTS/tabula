@@ -1,0 +1,31 @@
+README.md
+  s_1009014bd5d82d::t_2a99bcc33553e0 44
+macos/DesktopSession.swift
+  s_1009014bd5d82d::t_bfacca08ce26ff 1-42
+macos/Manager.swift
+  s_1009014bd5d82d::t_bfacca08ce26ff 9-12,53-98,133-134,190-191,217,229,320,322-339,441,720
+tests/DesktopSessionTest.swift
+  s_1009014bd5d82d::t_bfacca08ce26ff 1-34
+macos/main.swift
+  s_1009014bd5d82d::t_2a99bcc33553e0 90,92-99,115-116,130
+macos/Info.plist
+  s_1009014bd5d82d::t_c5ac5242a2ecb6 16,18
+pleb.toml
+  s_1009014bd5d82d::t_d9aeb81a0f7d1a 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "15fd519b3454c4186404af01b3c3160da081fcf8",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
