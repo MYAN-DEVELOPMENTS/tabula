@@ -87,11 +87,16 @@ func run() throws -> Int32 {
     let environment = ProcessInfo.processInfo.environment
     let xdg = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         ?? home.appendingPathComponent(".config")
-    let candidates = [xdg.appendingPathComponent("i3/config"), home.appendingPathComponent(".i3/config"), bundled]
-    let path = explicitConfig.map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath) }
-        ?? candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? bundled
+    let userConfig = xdg.appendingPathComponent("tabula/config")
 
-    func configure(_ core: Core) throws -> Configuration {
+    func configPath() -> URL {
+        if let explicitConfig {
+            return URL(fileURLWithPath: NSString(string: explicitConfig).expandingTildeInPath)
+        }
+        return FileManager.default.fileExists(atPath: userConfig.path) ? userConfig : bundled
+    }
+
+    func configure(_ core: Core, at path: URL) throws -> Configuration {
         let contents = try String(contentsOf: path, encoding: .utf8)
         let configuration = Configuration(try core.configure(contents))
         for notice in configuration.notices { fputs("Tabula: \(notice)\n", stderr) }
@@ -107,7 +112,8 @@ func run() throws -> Int32 {
         instance = lock
     }
     let core = try Core(executable: engine)
-    let configuration = try configure(core)
+    let path = configPath()
+    let configuration = try configure(core, at: path)
     if check {
         print("\(path.path)")
         print("\(configuration.bindings.count) bindings, \(configuration.rules.count) assignments, \(configuration.pins.count) output assignments")
@@ -121,7 +127,7 @@ func run() throws -> Int32 {
     app.setActivationPolicy(.accessory)
     let manager = Manager(core: core, configuration: configuration, promptForAccess: !service) {
         let temporary = try Core(executable: engine)
-        return try configure(temporary)
+        return try configure(temporary, at: configPath())
     }
     app.delegate = manager
     withExtendedLifetime(instance) { app.run() }

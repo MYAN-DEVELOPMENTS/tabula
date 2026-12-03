@@ -6,6 +6,10 @@ final class Manager: NSObject, NSApplicationDelegate {
     private let promptForAccess: Bool
     private let readConfiguration: () throws -> Configuration
     private var configuration: Configuration
+    private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+    private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
+
+    private var desktop = DesktopSession()
     private var outputNames = [Display]()
     private var windows: [String: Window] = [:]
     private var elements: [AXUIElement: String] = [:]
@@ -46,6 +50,52 @@ final class Manager: NSObject, NSApplicationDelegate {
         self.readConfiguration = readConfiguration
     }
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification,
+                     NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+                     NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(self, selector: #selector(desktopChanged(_:)), name: name, object: nil)
+        }
+        let distributed = DistributedNotificationCenter.default()
+        for name in [Self.screenLocked, Self.screenUnlocked] {
+            distributed.addObserver(self, selector: #selector(desktopChanged(_:)), name: name,
+                                    object: nil, suspensionBehavior: .deliverImmediately)
+        }
+    }
+
+    @objc private func desktopChanged(_ notification: Notification) {
+        let name = notification.name
+        let update = { [weak self] in self?.updateDesktop(for: name) }
+        if Thread.isMainThread {
+            update()
+        } else {
+            DispatchQueue.main.async { update() }
+        }
+    }
+
+    private func updateDesktop(for name: Notification.Name) {
+        guard !restoring else { return }
+        let change: (DesktopSession.Interruption, Bool)
+        switch name {
+        case Self.screenLocked: change = (.lock, true)
+        case Self.screenUnlocked: change = (.lock, false)
+        case NSWorkspace.sessionDidResignActiveNotification: change = (.inactive, true)
+        case NSWorkspace.sessionDidBecomeActiveNotification: change = (.inactive, false)
+        case NSWorkspace.willSleepNotification: change = (.sleeping, true)
+        case NSWorkspace.didWakeNotification: change = (.sleeping, false)
+        case NSWorkspace.screensDidSleepNotification: change = (.displaysAsleep, true)
+        case NSWorkspace.screensDidWakeNotification: change = (.displaysAsleep, false)
+        default: return
+        }
+        desktop.set(change.0, active: change.1, now: ProcessInfo.processInfo.systemUptime)
+        if change.1 {
+            keysDown.removeAll()
+            pendingRaise = nil
+            lastMouse = nil
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
             guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": promptForAccess] as CFDictionary) else {
@@ -63,12 +113,7 @@ final class Manager: NSObject, NSApplicationDelegate {
 
             statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             try applyOptions()
-            try refreshDisplays()
-            if let point = cursorPosition(), let initial = displayAt(point) {
-                try core.send(["activate", initial.id])
-            }
             try poll()
-            try snapshot()
             timer = Timer.scheduledTimer(withTimeInterval: 0.30, repeats: true) { [weak self] _ in
                 self?.perform { try self?.poll() }
             }
@@ -85,6 +130,8 @@ final class Manager: NSObject, NSApplicationDelegate {
         guard !restoring else { return }
         restoring = true
         timer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: false) }
         for (id, frame) in parkedFrames {
             putBack(id, frame: frame)
@@ -140,6 +187,8 @@ final class Manager: NSObject, NSApplicationDelegate {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             keysDown.removeAll()
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
+        } else if !desktop.acceptsInput {
+            return Unmanaged.passUnretained(event)
         } else if type == .keyUp {
             if keysDown.remove(Shortcut(event: event).code) != nil { return nil }
         } else if type == .keyDown {
@@ -165,7 +214,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     }
 
     private func click(on point: CGPoint) throws {
-        guard let clicked = displayAt(point), clicked.id != display else { return }
+        guard desktop.acceptsInput, let clicked = displayAt(point), clicked.id != display else { return }
         try core.send(["activate", clicked.id])
         try snapshot(apply: false)
     }
@@ -177,8 +226,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func refreshDisplays() throws {
-        let attached = Display.connected()
+    private func refreshDisplays(_ attached: [Display]) throws {
         guard !attached.isEmpty, attached != outputNames else { return }
         outputNames = attached
         try applyPins()
@@ -269,8 +317,26 @@ final class Manager: NSObject, NSApplicationDelegate {
     }
 
     private func poll() throws {
+        guard !desktop.isInterrupted else { return }
         let before = outputNames
-        try refreshDisplays()
+        let attached = Display.connected()
+        let next = desktop.poll(displays: Set(attached.map(\.id)), previous: Set(before.map(\.id)),
+                                now: ProcessInfo.processInfo.systemUptime)
+        guard next != .wait else { return }
+
+        try refreshDisplays(attached)
+        if before.isEmpty, let point = cursorPosition(), let initial = displayAt(point) {
+            try core.send(["activate", initial.id])
+        }
+
+        if next == .restore {
+            // Restore from the existing workspace tree before trusting fresh AX window lists.
+            lastFocus = focusedWindow()
+            lastMouse = cursorPosition()
+            ignoreNativeFocusUntil = Date().addingTimeInterval(0.55)
+            try snapshot(forceLayout: true)
+            return
+        }
         let displaysChanged = before != outputNames
         var changed = displaysChanged
         var layoutChanged = displaysChanged
@@ -372,6 +438,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     }
 
     private func run(_ commands: [[String]], at point: CGPoint?) throws {
+        guard desktop.acceptsInput else { return }
         let hovered = point.map(hoveredWindow(at:)) ?? ""
         for command in commands {
             let verb = command[0]
@@ -650,6 +717,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     }
 
     @objc private func reload() {
+        guard desktop.acceptsInput else { return }
         let updated: Configuration
         do {
             updated = try readConfiguration()

@@ -41,7 +41,7 @@ For a ZIP install, move Tabula.app to Applications and grant Accessibility befor
 
 Use the Homebrew service commands for a Homebrew install. If a service exits at startup, `tabula --check-access` checks whether macOS recognizes the installed app's Accessibility grant. For a ZIP install, run `--check-access` with the full executable path shown above. The Homebrew service logs to `$(brew --prefix)/var/log/tabula.log`. The ZIP login service logs to `~/Library/Logs/Tabula.log`.
 
-Tabula reads `$XDG_CONFIG_HOME/i3/config` or `~/.config/i3/config`, then `~/.i3/config`, then its bundled [i3 config](config/i3.config). Pass `--config` to use another file. These commands check config compatibility and list macOS output names without starting window management.
+Tabula reads `~/.config/tabula/config` by default. If you set `XDG_CONFIG_HOME`, it reads `$XDG_CONFIG_HOME/tabula/config`. It uses the bundled [i3 config](config/i3.config) when the user config is absent. Pass `--config` to use a different i3 config. These commands check config compatibility and list macOS output names without starting window management.
 
 ```sh
 ./Tabula.app/Contents/MacOS/Tabula --check-config
