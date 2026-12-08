@@ -1,0 +1,20 @@
+README.md
+  s_1009014bd5d82d::t_07fb9e6845117e 21-22,25-35,54
+  s_1009014bd5d82d::t_418f1e56552121 36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3557d6abb31be1dd5e9d360ab93202c319c71894",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
