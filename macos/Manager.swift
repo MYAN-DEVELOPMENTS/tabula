@@ -13,6 +13,8 @@ final class Manager: NSObject, NSApplicationDelegate {
     private var outputNames = [Display]()
     private var windows: [String: Window] = [:]
     private var elements: [AXUIElement: String] = [:]
+    private var windowNumbers: [String: CGWindowID] = [:]
+    private var recoverWindowIdentityUntil: Double = 0
     private var applications: [pid_t: AXUIElement] = [:]
     private var visibility: [String: WorkspaceVisibility] = [:]
     private var parkedFrames: [String: CGRect] = [:]
@@ -320,8 +322,8 @@ final class Manager: NSObject, NSApplicationDelegate {
         guard !desktop.isInterrupted else { return }
         let before = outputNames
         let attached = Display.connected()
-        let next = desktop.poll(displays: attached.map(\.id), previous: before.map(\.id),
-                                now: ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        let next = desktop.poll(displays: attached.map(\.id), previous: before.map(\.id), now: now)
         guard next != .wait else { return }
 
         try refreshDisplays(attached)
@@ -329,20 +331,26 @@ final class Manager: NSObject, NSApplicationDelegate {
             try core.send(["activate", initial.id])
         }
 
-        if next == .restore {
-            // Restore from the existing workspace tree before trusting fresh AX window lists.
-            lastFocus = focusedWindow()
+        let restoringLayout = next == .restore
+        if restoringLayout {
+            recoverWindowIdentityUntil = now + 5
             lastMouse = cursorPosition()
             ignoreNativeFocusUntil = Date().addingTimeInterval(0.55)
-            try snapshot(forceLayout: true)
-            return
         }
+        let recoveringIdentity = now < recoverWindowIdentityUntil
         let displaysChanged = before != outputNames
         var changed = displaysChanged
         var layoutChanged = displaysChanged
         if displaysChanged { try snapshot(apply: false) }
         var seen = Set<String>()
         var surveyed = Set<pid_t>()
+        var sampledWindows: [pid_t: [WindowServerEntry]]?
+        func serverWindows() -> [pid_t: [WindowServerEntry]] {
+            if let sampledWindows { return sampledWindows }
+            let sample = WindowServerEntry.read()
+            sampledWindows = sample
+            return sample
+        }
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid()
         }
@@ -353,15 +361,40 @@ final class Manager: NSObject, NSApplicationDelegate {
             let pid = app.processIdentifier
             guard let elements = axApplication(pid).attribute(kAXWindowsAttribute) as? [AXUIElement] else { continue }
             surveyed.insert(pid)
-            for element in elements {
-                if let id = find(element, pid: app.processIdentifier) {
+            let matches = elements.map { find($0, pid: pid) }
+            // Reserve known AX matches before associating any replacement objects.
+            seen.formUnion(matches.compactMap { $0 })
+            guard matches.contains(where: { $0.flatMap { windowNumbers[$0] } == nil }) else { continue }
+            let frames = elements.map(\.frame)
+            let numbers = WindowServerEntry.numbers(for: frames, in: serverWindows()[pid] ?? [])
+            for index in elements.indices {
+                let number = numbers[index]
+                if let id = matches[index] {
+                    if windowNumbers[id] == nil { windowNumbers[id] = number }
+                    continue
+                }
+                let element = elements[index]
+                let window = Window(element: element, application: app)
+                if let number, let id = windows.first(where: { id, existing in
+                    existing.application.processIdentifier == pid && windowNumbers[id] == number
+                })?.key {
+                    guard !seen.contains(id), let previous = windows[id] else { continue }
+                    self.elements.removeValue(forKey: previous.element)
+                    self.elements[element] = id
+                    windows[id] = window
+                    pendingVisibility.insert(id)
                     seen.insert(id)
                     continue
                 }
-                let window = Window(element: element, application: app)
-                guard window.manageable, let frame = element.frame else { continue }
+                guard window.manageable, let frame = frames[index] else { continue }
+                if recoveringIdentity, number == nil,
+                   windows.contains(where: { id, existing in
+                       existing.application.processIdentifier == pid && !seen.contains(id)
+                   }) { continue }
                 let physical = displayFor(frame)?.id ?? outputNames.first?.id ?? ""
-                let origin = inspectedInitialWindows && outputNames.contains { $0.id == display } ? display : physical
+                let useActiveDisplay = inspectedInitialWindows && !recoveringIdentity &&
+                    outputNames.contains { $0.id == display }
+                let origin = useActiveDisplay ? display : physical
                 guard !origin.isEmpty else { continue }
                 serial += 1
                 let id = "win:\(serial)"
@@ -369,6 +402,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 let assigned = configuration.rules.first { $0.matches(properties) }?.workspace ?? ""
                 try core.send(["open", id, assigned, origin])
                 windows[id] = window
+                windowNumbers[id] = number
                 self.elements[element] = id
                 pendingVisibility.insert(id)
                 seen.insert(id)
@@ -377,9 +411,13 @@ final class Manager: NSObject, NSApplicationDelegate {
             }
         }
         for (id, window) in windows where !seen.contains(id) {
-            if window.application.isTerminated || window.element.isInvalid {
+            let aliveInWindowServer = recoveringIdentity && windowNumbers[id].map { number in
+                serverWindows()[window.application.processIdentifier]?.contains { $0.number == number } == true
+            } == true
+            if window.application.isTerminated || (window.element.isInvalid && !aliveInWindowServer) {
                 try core.send(["close", id])
                 windows.removeValue(forKey: id)
+                windowNumbers.removeValue(forKey: id)
                 elements.removeValue(forKey: window.element)
                 visibility.removeValue(forKey: id)
                 parkedFrames.removeValue(forKey: id)
@@ -389,6 +427,12 @@ final class Manager: NSObject, NSApplicationDelegate {
                 layoutChanged = true
                 changed = true
             }
+        }
+
+        if restoringLayout {
+            lastFocus = focusedWindow()
+            try snapshot(forceLayout: true)
+            return
         }
 
         let (presenceChanged, resumed) = try refreshWindowPresence(seen: seen, surveyed: surveyed)
