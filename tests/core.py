@@ -213,6 +213,44 @@ def default_display_split(executable):
         assert core.snapshot()[2]["win:work"][0] == "main"
 
 
+def primary_returns_after_wake(executable):
+    for pinned in (False, True):
+        with Core(executable) as core:
+            if pinned:
+                bindings, pins = load_bundled_config(core)
+                primary_workspace = bindings["Mod1+3"]
+                secondary_workspace = bindings["Mod1+8"]
+            else:
+                core.exchange("end-config\t")
+                pins = {}
+                primary_workspace = ("workspace", "3")
+                secondary_workspace = ("workspace", "8")
+
+            configure_displays(core, pins, "desk", "built-in")
+            core.command(*primary_workspace)
+            core.request("open", "win:browser", "", "desk")
+            core.request("open", "win:editor", "", "desk")
+            core.command("split", "v", focus="win:editor")
+            core.request("open", "win:mail", "", "desk")
+            core.request("activate", "built-in")
+            core.command(*secondary_workspace)
+            core.request("open", "win:chat", "", "built-in")
+            core.command(*primary_workspace)
+            before = core.snapshot()
+            assert before[0][0] == "desk"
+            assert before[2]["win:chat"][0] == "built-in"
+            assert before[2]["win:browser"][0] == "desk"
+            assert before[2]["win:editor"][-1] == "50000"
+
+            # The surviving screen can temporarily display the active workspace,
+            # even if the primary stays absent past the wake grace period.
+            configure_displays(core, pins, "built-in")
+            assert core.snapshot()[2]["win:browser"][0] == "built-in"
+            configure_displays(core, pins, "built-in")
+            configure_displays(core, pins, "desk", "built-in")
+            assert core.snapshot() == before
+
+
 def focus_does_not_retile(executable):
     with Core(executable) as core:
         core.exchange("end-config\t")
@@ -261,6 +299,7 @@ if __name__ == "__main__":
     collapse_flow(executable)
     single_display_switch(executable)
     default_display_split(executable)
+    primary_returns_after_wake(executable)
     focus_does_not_retile(executable)
     suspended_windows_keep_their_tiles(executable)
     print("Pleb core integration passed")

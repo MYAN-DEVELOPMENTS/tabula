@@ -1,8 +1,8 @@
 @main
 struct DesktopSessionTest {
     static func main() {
-        let both: Set<String> = ["primary", "external"]
-        let one: Set<String> = ["primary"]
+        let both: [String] = ["primary", "external"]
+        let one: [String] = ["primary"]
         var session = DesktopSession()
 
         precondition(session.poll(displays: both, previous: both, now: 0) == .normal)
@@ -15,6 +15,7 @@ struct DesktopSessionTest {
         precondition(session.poll(displays: [], previous: both, now: 6.2) == .wait)
         precondition(session.poll(displays: one, previous: both, now: 6.5) == .wait)
         precondition(session.poll(displays: one, previous: both, now: 8) == .wait)
+        precondition(session.poll(displays: ["external", "primary"], previous: both, now: 8.05) == .wait)
         precondition(session.poll(displays: both, previous: both, now: 8.1) == .wait)
         precondition(session.poll(displays: [], previous: both, now: 8.3) == .wait)
         precondition(session.poll(displays: both, previous: both, now: 8.5) == .wait)

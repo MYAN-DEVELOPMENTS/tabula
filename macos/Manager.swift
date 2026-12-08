@@ -320,7 +320,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         guard !desktop.isInterrupted else { return }
         let before = outputNames
         let attached = Display.connected()
-        let next = desktop.poll(displays: Set(attached.map(\.id)), previous: Set(before.map(\.id)),
+        let next = desktop.poll(displays: attached.map(\.id), previous: before.map(\.id),
                                 now: ProcessInfo.processInfo.systemUptime)
         guard next != .wait else { return }
 

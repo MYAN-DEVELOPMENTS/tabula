@@ -16,6 +16,8 @@ struct State {
     active:         str,
     output:         map<str, str>,
     manual_outputs: map<str, str>,
+    home_outputs:   map<str, str>,
+    remembered:     map<str, str>,
     visible:        map<str, str>,
     previous:       map<str, str>,
     pins:           map<str, str>,
@@ -275,6 +277,8 @@ func empty_state() State {
     displays: list<str>
     output: map<str, str>
     manual_outputs: map<str, str>
+    home_outputs: map<str, str>
+    remembered: map<str, str>
     visible: map<str, str>
     previous: map<str, str>
     pins: map<str, str>
@@ -284,7 +288,7 @@ func empty_state() State {
     focus: map<str, str>
     suspended: map<str, bool>
     return State{tree: empty(), displays: displays, active: "", output: output,
-            manual_outputs: manual_outputs,
+            manual_outputs: manual_outputs, home_outputs: home_outputs, remembered: remembered,
             visible: visible, previous: previous, pins: pins, names: names, workspaces: workspaces,
             membership: membership, focus: focus, suspended: suspended, auto_back: false}
 }
@@ -303,6 +307,7 @@ func on_display(state: &mut State, workspace: str, fallback: str) str {
     if !state.workspaces.contains(workspace.clone()) {
         state.workspaces.push(workspace.clone())
     }
+    state.home_outputs.put(workspace.clone(), display.clone())
     state.output.put(workspace, display.clone())
     return display
 }
@@ -326,6 +331,7 @@ func replacement(state: &mut State, display: str) str {
         if !state.workspaces.contains(workspace.clone()) &&
                 (pin == "" || pin == display || !state.displays.contains(pin.clone())) {
             state.workspaces.push(workspace.clone())
+            state.home_outputs.put(workspace.clone(), display.clone())
             state.output.put(workspace.clone(), display)
             return workspace
         }
@@ -344,6 +350,7 @@ func set_displays(state: &mut State, displays: list<str>) {
 
     for workspace in state.workspaces.clone() {
         output := lookup(&state.output, workspace.clone())
+        home   := lookup(&state.home_outputs, workspace.clone())
         manual := lookup(&state.manual_outputs, workspace.clone())
         pin    := lookup(&state.pins, workspace.clone())
         target := primary.clone()
@@ -353,6 +360,12 @@ func set_displays(state: &mut State, displays: list<str>) {
             }
         } else if displays.contains(pin.clone()) {
             target = pin
+            # A pin can fall back to a different display while the home is absent.
+            if displays.contains(home.clone()) {
+                state.home_outputs.put(workspace.clone(), target.clone())
+            }
+        } else if displays.contains(home.clone()) {
+            target = home
         } else if displays.contains(output.clone()) {
             target = output
         }
@@ -370,17 +383,24 @@ func set_displays(state: &mut State, displays: list<str>) {
         }
     }
 
+    for display in displays.clone() {
+        remembered := lookup(&state.remembered, display.clone())
+        if remembered != "" && lookup(&state.output, remembered.clone()) == display {
+            state.visible.put(display, remembered)
+        } else if lookup(&state.visible, display.clone()) == "" {
+            workspace := replacement(state, display.clone())
+            state.visible.put(display.clone(), workspace.clone())
+            remember(state, display, workspace)
+        }
+    }
+
     target := lookup(&state.output, active_workspace.clone())
-    if target != "" && target != state.active {
-        focused := activate(state, target, active_workspace)
+    if target != "" {
+        # Keep the active workspace usable during a disconnect without changing
+        # the remembered workspace of the display that temporarily hosts it.
+        show(state, target, active_workspace)
     } else if !displays.contains(state.active.clone()) {
         state.active = primary
-    }
-    for display in displays {
-        if lookup(&state.visible, display.clone()) == "" {
-            workspace := replacement(state, display.clone())
-            state.visible.put(display, workspace)
-        }
     }
 }
 
@@ -405,14 +425,25 @@ func delete(state: &mut State, id: str) {
     }
 }
 
+func remember(state: &mut State, display: str, workspace: str) {
+    if lookup(&state.home_outputs, workspace.clone()) == display {
+        state.remembered.put(display, workspace)
+    }
+}
+
 func activate(state: &mut State, display: str, workspace: str) str {
+    remember(state, display.clone(), workspace.clone())
+    show(state, display, workspace.clone())
+    return selected_for(&state.focus, &state.membership, &state.tree, &state.suspended, workspace)
+}
+
+func show(state: &mut State, display: str, workspace: str) {
     old := lookup(&state.visible, display.clone())
     if old != workspace {
         state.previous.put(display.clone(), old)
         state.visible.put(display.clone(), workspace.clone())
     }
     state.active = display
-    return selected_for(&state.focus, &state.membership, &state.tree, &state.suspended, workspace)
 }
 
 # Keep the original split tree so a resumed window returns to its tile.
@@ -473,7 +504,9 @@ func move_workspace(state: &mut State, workspace: str, source: str, target: str)
     }
     state.output.put(workspace.clone(), target.clone())
     state.manual_outputs.put(workspace.clone(), target.clone())
+    state.home_outputs.put(workspace.clone(), target.clone())
     successor := replacement(state, source.clone())
+    remember(state, source.clone(), successor.clone())
     state.visible.put(source, successor)
     return activate(state, target, workspace)
 }

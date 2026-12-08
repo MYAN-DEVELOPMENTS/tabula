@@ -4,7 +4,7 @@ struct DesktopSession {
 
     private var interruptions: Set<Interruption> = []
     private var resumeTime: Double?
-    private var candidate: Set<String> = []
+    private var candidate: [String] = []
     private var candidateSince: Double = 0
 
     var isInterrupted: Bool { !interruptions.isEmpty }
@@ -20,7 +20,7 @@ struct DesktopSession {
         candidate = []
     }
 
-    mutating func poll(displays: Set<String>, previous: Set<String>, now: Double) -> Poll {
+    mutating func poll(displays: [String], previous: [String], now: Double) -> Poll {
         guard !isInterrupted else { return .wait }
         guard !displays.isEmpty else {
             candidate = []
@@ -34,8 +34,10 @@ struct DesktopSession {
         }
 
         // A waking external display can disappear briefly even after unlock.
+        let originalDisplaysReady = Set(previous).isSubset(of: Set(displays)) &&
+            (previous.isEmpty || displays.first == previous.first)
         guard now - resumeTime >= 1.2, now - candidateSince >= 0.3,
-              previous.isSubset(of: displays) || now - resumeTime >= 4 else { return .wait }
+              originalDisplaysReady || now - resumeTime >= 4 else { return .wait }
         self.resumeTime = nil
         return .restore
     }
