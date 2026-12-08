@@ -18,10 +18,22 @@ open "$(brew --prefix tabula)/libexec/Tabula.app"
 In **System Settings → Privacy & Security**, enable Tabula under **Accessibility** (called **Device Control and Data Access** on some versions of macOS). Quit Tabula from the menu bar if it is already running, then start it as a login service.
 
 ```sh
-brew services start tabula
+brew services start myan-developments/tabula/tabula
+brew services info myan-developments/tabula/tabula
 ```
 
-Use `brew services info tabula` to check the service and `brew services stop tabula` to stop it and remove it from login startup. Run these commands as your macOS user.
+Run these commands from Terminal while logged in to your Mac, without `sudo`. Use `brew services stop myan-developments/tabula/tabula` to stop Tabula and remove it from login startup.
+
+### Homebrew service troubleshooting
+
+If `brew services start` reports `Bootstrap failed: 5: Input/output error` and `brew services info` shows `Loaded: ✔` and `Running: ✘`, macOS has registered the login agent and the Tabula process is stopped. Restart the service and check that it shows `Running: ✔`.
+
+```sh
+brew services restart myan-developments/tabula/tabula
+brew services info myan-developments/tabula/tabula
+```
+
+If Tabula still exits, run `tail -n 20 "$(brew --prefix)/var/log/tabula.log"`. If the log asks for Accessibility access, enable the Homebrew copy of Tabula in System Settings, then restart the service again. Use `tabula --check-access` to check the installed app's Accessibility approval.
 
 ## Run the downloaded app
 
@@ -39,7 +51,7 @@ For a ZIP install, move Tabula.app to Applications and grant Accessibility befor
 /Applications/Tabula.app/Contents/MacOS/Tabula uninstall
 ```
 
-Use the Homebrew service commands for a Homebrew install. If a service exits at startup, `tabula --check-access` checks whether macOS recognizes the installed app's Accessibility grant. For a ZIP install, run `--check-access` with the full executable path shown above. The Homebrew service logs to `$(brew --prefix)/var/log/tabula.log`. The ZIP login service logs to `~/Library/Logs/Tabula.log`.
+If the ZIP login service exits at startup, run `/Applications/Tabula.app/Contents/MacOS/Tabula --check-access` to check its Accessibility approval. The ZIP login service logs to `~/Library/Logs/Tabula.log`.
 
 Tabula reads `~/.config/tabula/config` by default. If you set `XDG_CONFIG_HOME`, it reads `$XDG_CONFIG_HOME/tabula/config`. It uses the bundled [i3 config](config/i3.config) when the user config is absent. Pass `--config` to use a different i3 config. These commands check config compatibility and list macOS output names without starting window management.
 
