@@ -24,6 +24,25 @@ brew services info myan-developments/tabula/tabula
 
 Run these commands from Terminal while logged in to your Mac, without `sudo`. Use `brew services stop myan-developments/tabula/tabula` to stop Tabula and remove it from login startup.
 
+### Upgrade with Homebrew
+
+Run these commands from Terminal while logged in to your Mac, without `sudo`.
+
+```sh
+brew update
+brew upgrade myan-developments/tabula/tabula
+brew services restart myan-developments/tabula/tabula
+brew services info myan-developments/tabula/tabula
+```
+
+Check for `Running: ✔`. If the service log asks for Accessibility after an upgrade, open **System Settings → Privacy & Security → Accessibility** (called **Device Control and Data Access** on some versions of macOS). Remove the old **Tabula** entry with **−**, then use **+** to add and enable the current **Tabula.app**. To find that copy, print its folder path and use **Command + Shift + G** in the file chooser.
+
+```sh
+(cd "$(brew --prefix tabula)/libexec" && pwd -P)
+```
+
+Run the restart and status commands again after granting access. See [Homebrew service troubleshooting](#homebrew-service-troubleshooting) for the log location and startup errors.
+
 ### Homebrew service troubleshooting
 
 If `brew services start` reports `Bootstrap failed: 5: Input/output error` and `brew services info` shows `Loaded: ✔` and `Running: ✘`, macOS has registered the login agent and the Tabula process is stopped. Restart the service and check that it shows `Running: ✔`.
