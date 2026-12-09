@@ -13,6 +13,9 @@ struct AppliedLayout {
 
 struct FrameRetry {
     private var attemptsLeft = 3
+    private var constrainedFrame: CGRect?
+
+    var isPending: Bool { constrainedFrame == nil }
 
     static func needsUpdate(_ actual: CGRect, _ target: CGRect) -> Bool {
         abs(actual.minX - target.minX) > 1 || abs(actual.minY - target.minY) > 1 ||
@@ -20,7 +23,19 @@ struct FrameRetry {
     }
 
     mutating func shouldRetry(actual: CGRect?, target: CGRect) -> Bool {
-        guard attemptsLeft > 0, actual.map({ Self.needsUpdate($0, target) }) != false else { return false }
+        if let actual, !Self.needsUpdate(actual, target) {
+            self = Self()
+            return false
+        }
+        if let constrainedFrame {
+            guard let actual, Self.needsUpdate(actual, constrainedFrame) else { return false }
+            self = Self()
+        }
+        guard attemptsLeft > 0 else {
+            // Leave an app-constrained frame alone until its geometry changes again.
+            constrainedFrame = actual
+            return false
+        }
         attemptsLeft -= 1
         return true
     }

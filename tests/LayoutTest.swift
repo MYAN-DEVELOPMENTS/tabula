@@ -30,6 +30,17 @@ struct LayoutTest {
             precondition(appMinimumSize.shouldRetry(actual: partiallyMoved, target: right))
         }
         precondition(!appMinimumSize.shouldRetry(actual: partiallyMoved, target: right))
+        precondition(!appMinimumSize.isPending)
+        precondition(!appMinimumSize.shouldRetry(actual: nil, target: right))
+        precondition(!appMinimumSize.shouldRetry(actual: partiallyMoved.offsetBy(dx: 1, dy: 0), target: right))
+
+        // Font zoom can resize an already tiled terminal, including one that
+        // previously settled at a size imposed by the app.
+        let zoomedTerminal = CGRect(x: 100, y: 0, width: 720, height: 740)
+        precondition(appMinimumSize.shouldRetry(actual: zoomedTerminal, target: right))
+        precondition(appMinimumSize.isPending)
+        precondition(!appMinimumSize.shouldRetry(actual: right, target: right))
+        precondition(appMinimumSize.shouldRetry(actual: zoomedTerminal, target: right))
 
         var delayedAccessibility = FrameRetry()
         precondition(delayedAccessibility.shouldRetry(actual: nil, target: right))

@@ -19,7 +19,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     private var visibility: [String: WorkspaceVisibility] = [:]
     private var parkedFrames: [String: CGRect] = [:]
     private var pendingVisibility = Set<String>()
-    private var pendingFrames: [String: FrameRetry] = [:]
+    private var frameRetries: [String: FrameRetry] = [:]
     private var presence: [String: WindowPresence] = [:]
     private var pendingRaise: (id: String, deadline: Date)?
     private var inspectedInitialWindows = false
@@ -382,6 +382,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                     self.elements.removeValue(forKey: previous.element)
                     self.elements[element] = id
                     windows[id] = window
+                    frameRetries.removeValue(forKey: id)
                     pendingVisibility.insert(id)
                     seen.insert(id)
                     continue
@@ -422,7 +423,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 visibility.removeValue(forKey: id)
                 parkedFrames.removeValue(forKey: id)
                 pendingVisibility.remove(id)
-                pendingFrames.removeValue(forKey: id)
+                frameRetries.removeValue(forKey: id)
                 presence.removeValue(forKey: id)
                 layoutChanged = true
                 changed = true
@@ -435,7 +436,7 @@ final class Manager: NSObject, NSApplicationDelegate {
             return
         }
 
-        let (presenceChanged, resumed) = try refreshWindowPresence(seen: seen, surveyed: surveyed)
+        let (presenceChanged, resumed, observedFrames) = try refreshWindowPresence(seen: seen, surveyed: surveyed)
         layoutChanged = layoutChanged || presenceChanged
         changed = changed || presenceChanged
         inspectedInitialWindows = true
@@ -473,7 +474,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 changed = true
             }
         }
-        if !layoutChanged { verifyFrames() }
+        if !layoutChanged { verifyFrames(observed: observedFrames) }
         if changed {
             try snapshot(forceLayout: displaysChanged)
         } else if !pendingVisibility.isEmpty {
@@ -549,7 +550,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         if apply {
             let changed = appliedLayout.update(updatedFrames)
             let affected = forceLayout ? Set(windows.keys) : changed
-            for id in affected { pendingFrames.removeValue(forKey: id) }
+            for id in affected { frameRetries.removeValue(forKey: id) }
             render(only: affected.union(pendingVisibility))
         }
         updateMenu()
@@ -612,7 +613,7 @@ final class Manager: NSObject, NSApplicationDelegate {
         }
         if FrameRetry.needsUpdate(current, frame) {
             window.element.setFrame(frame, current: current)
-            if pendingFrames[id] == nil { pendingFrames[id] = FrameRetry() }
+            if frameRetries[id]?.isPending != true { frameRetries[id] = FrameRetry() }
         }
         if parkedFrames[id] != nil, let updated = window.element.frame,
            !WindowParking.isOutside(updated, screens: outputNames.map(\.frame)) {
@@ -621,21 +622,31 @@ final class Manager: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func verifyFrames() {
+    private func verifyFrames(observed: [String: CGRect]) {
         guard NSEvent.pressedMouseButtons == 0 else { return }
-        for (id, var retry) in pendingFrames {
-            guard let target = workspaceFrames[id], let element = windows[id]?.element,
-                  !element.fullScreen, element.minimized == false, !isHidden(id) else {
-                pendingFrames.removeValue(forKey: id)
+        for (id, target) in workspaceFrames {
+            guard let element = windows[id]?.element else { continue }
+            var retry = frameRetries[id] ?? FrameRetry()
+            let actual: CGRect?
+            if let frame = observed[id] {
+                // Reuse the presence poll's frame to detect resizes initiated by apps.
+                actual = frame
+            } else if frameRetries[id]?.isPending == true {
+                guard !isHidden(id), !element.fullScreen, element.minimized == false else {
+                    frameRetries.removeValue(forKey: id)
+                    continue
+                }
+                actual = element.frame
+            } else {
                 continue
             }
-            let actual = element.frame
-            guard retry.shouldRetry(actual: actual, target: target) else {
-                pendingFrames.removeValue(forKey: id)
-                continue
+
+            if retry.shouldRetry(actual: actual, target: target) {
+                frameRetries[id] = retry
+                if let actual { element.setFrame(target, current: actual) }
+            } else {
+                frameRetries[id] = retry.isPending ? nil : retry
             }
-            pendingFrames[id] = retry
-            if let actual { element.setFrame(target, current: actual) }
         }
     }
 
@@ -647,10 +658,12 @@ final class Manager: NSObject, NSApplicationDelegate {
         parkedFrames[id] != nil || visibility[id]?.ownsMinimization == true
     }
 
-    private func refreshWindowPresence(seen: Set<String>, surveyed: Set<pid_t>) throws -> (Bool, Set<String>) {
+    private func refreshWindowPresence(seen: Set<String>, surveyed: Set<pid_t>) throws
+        -> (changed: Bool, resumed: Set<String>, observedFrames: [String: CGRect]) {
         var serverWindows: [pid_t: [WindowServerEntry]]?
         var changed = false
         var resumed = Set<String>()
+        var observedFrames: [String: CGRect] = [:]
         for (id, window) in windows {
             var state = presence[id] ?? WindowPresence()
             let pid = window.application.processIdentifier
@@ -665,12 +678,13 @@ final class Manager: NSObject, NSApplicationDelegate {
             } else if let minimized = window.element.minimized {
                 if minimized || window.element.fullScreen {
                     unavailable = true
-                } else if pendingFrames[id] == nil,
+                } else if frameRetries[id]?.isPending != true,
                           workspaceFrames[id] != nil || pendingVisibility.contains(id) || state.suspended,
                           let bounds = window.element.frame {
                     if serverWindows == nil { serverWindows = WindowServerEntry.read() }
                     let onScreen = WindowServerEntry.onScreen(bounds, in: serverWindows?[pid] ?? [])
                     unavailable = onScreen == false
+                    if onScreen != false { observedFrames[id] = bounds }
                 } else {
                     unavailable = false
                 }
@@ -683,14 +697,14 @@ final class Manager: NSObject, NSApplicationDelegate {
             try core.send([state.suspended ? "suspend" : "resume", id])
             if state.suspended {
                 pendingVisibility.remove(id)
-                pendingFrames.removeValue(forKey: id)
+                frameRetries.removeValue(forKey: id)
             } else {
                 resumed.insert(id)
                 pendingVisibility.insert(id)
             }
             changed = true
         }
-        return (changed, resumed)
+        return (changed, resumed, observedFrames)
     }
 
     private func park(_ id: String, window: Window) -> Bool {
