@@ -1,0 +1,23 @@
+tests/LayoutTest.swift
+  s_1009014bd5d82d::t_b84601c1f88953 33-43
+macos/AppliedLayout.swift
+  s_1009014bd5d82d::t_b84601c1f88953 16-18,26-38
+macos/Manager.swift
+  s_1009014bd5d82d::t_b84601c1f88953 22,385,426,439,477,553,616,625,627-640,643-648,661-662,666,681,687,700,707
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7f7a7da4f6c29c9ca37e6f6cf886bc1f71b7d6be",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
