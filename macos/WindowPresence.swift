@@ -4,8 +4,13 @@ struct WindowPresence {
     private var unavailablePolls = 0
     private(set) var suspended = false
 
-    mutating func observe(unavailable: Bool?) -> Bool {
+    mutating func observe(unavailable: Bool?, recovering: Bool = false) -> Bool {
         guard let unavailable else { return false }
+        if recovering, unavailable {
+            // Incomplete Accessibility and WindowServer samples are normal while waking.
+            if !suspended { unavailablePolls = 0 }
+            return false
+        }
         let previous = suspended
         if unavailable {
             if unavailablePolls < 2 { unavailablePolls += 1 }
@@ -27,6 +32,10 @@ struct WindowServerEntry {
         self.bounds = bounds
         self.onScreen = onScreen
         self.number = number
+    }
+
+    func isVisible(on screens: [CGRect]) -> Bool {
+        onScreen && !WindowParking.isOutside(bounds, screens: screens)
     }
 
     private func matches(_ frame: CGRect) -> Bool {

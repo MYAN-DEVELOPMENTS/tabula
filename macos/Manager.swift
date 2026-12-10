@@ -14,7 +14,7 @@ final class Manager: NSObject, NSApplicationDelegate {
     private var windows: [String: Window] = [:]
     private var elements: [AXUIElement: String] = [:]
     private var windowNumbers: [String: CGWindowID] = [:]
-    private var recoverWindowIdentityUntil: Double = 0
+    private var recoverWindowsUntil: Double = 0
     private var applications: [pid_t: AXUIElement] = [:]
     private var visibility: [String: WorkspaceVisibility] = [:]
     private var parkedFrames: [String: CGRect] = [:]
@@ -333,11 +333,11 @@ final class Manager: NSObject, NSApplicationDelegate {
 
         let restoringLayout = next == .restore
         if restoringLayout {
-            recoverWindowIdentityUntil = now + 5
+            recoverWindowsUntil = now + 5
             lastMouse = cursorPosition()
             ignoreNativeFocusUntil = Date().addingTimeInterval(0.55)
         }
-        let recoveringIdentity = now < recoverWindowIdentityUntil
+        let recoveringWindows = now < recoverWindowsUntil
         let displaysChanged = before != outputNames
         var changed = displaysChanged
         var layoutChanged = displaysChanged
@@ -388,12 +388,14 @@ final class Manager: NSObject, NSApplicationDelegate {
                     continue
                 }
                 guard window.manageable, let frame = frames[index] else { continue }
-                if recoveringIdentity, number == nil,
+                // An unmatched AX object can still be a window we know.
+                // Give an app with missing windows time to reattach them after wake.
+                if recoveringWindows,
                    windows.contains(where: { id, existing in
                        existing.application.processIdentifier == pid && !seen.contains(id)
                    }) { continue }
                 let physical = displayFor(frame)?.id ?? outputNames.first?.id ?? ""
-                let useActiveDisplay = inspectedInitialWindows && !recoveringIdentity &&
+                let useActiveDisplay = inspectedInitialWindows && !recoveringWindows &&
                     outputNames.contains { $0.id == display }
                 let origin = useActiveDisplay ? display : physical
                 guard !origin.isEmpty else { continue }
@@ -412,22 +414,24 @@ final class Manager: NSObject, NSApplicationDelegate {
             }
         }
         for (id, window) in windows where !seen.contains(id) {
-            let aliveInWindowServer = recoveringIdentity && windowNumbers[id].map { number in
-                serverWindows()[window.application.processIdentifier]?.contains { $0.number == number } == true
-            } == true
-            if window.application.isTerminated || (window.element.isInvalid && !aliveInWindowServer) {
-                try core.send(["close", id])
-                windows.removeValue(forKey: id)
-                windowNumbers.removeValue(forKey: id)
-                elements.removeValue(forKey: window.element)
-                visibility.removeValue(forKey: id)
-                parkedFrames.removeValue(forKey: id)
-                pendingVisibility.remove(id)
-                frameRetries.removeValue(forKey: id)
-                presence.removeValue(forKey: id)
-                layoutChanged = true
-                changed = true
+            if !window.application.isTerminated {
+                guard !recoveringWindows, window.element.isInvalid else { continue }
+                if let number = windowNumbers[id],
+                   serverWindows()[window.application.processIdentifier]?.contains(where: { $0.number == number }) == true {
+                    continue
+                }
             }
+            try core.send(["close", id])
+            windows.removeValue(forKey: id)
+            windowNumbers.removeValue(forKey: id)
+            elements.removeValue(forKey: window.element)
+            visibility.removeValue(forKey: id)
+            parkedFrames.removeValue(forKey: id)
+            pendingVisibility.remove(id)
+            frameRetries.removeValue(forKey: id)
+            presence.removeValue(forKey: id)
+            layoutChanged = true
+            changed = true
         }
 
         if restoringLayout {
@@ -436,7 +440,8 @@ final class Manager: NSObject, NSApplicationDelegate {
             return
         }
 
-        let (presenceChanged, resumed, observedFrames) = try refreshWindowPresence(seen: seen, surveyed: surveyed)
+        let (presenceChanged, resumed, observedFrames) = try refreshWindowPresence(
+            seen: seen, surveyed: surveyed, recovering: recoveringWindows, serverWindows: serverWindows)
         layoutChanged = layoutChanged || presenceChanged
         changed = changed || presenceChanged
         inspectedInitialWindows = true
@@ -448,7 +453,8 @@ final class Manager: NSObject, NSApplicationDelegate {
             lastFocus = actualFocus
             if !actualFocus.isEmpty, pendingRaise == nil,
                Date() >= max(ignoreFocusUntil, ignoreNativeFocusUntil) {
-                if resumed.contains(actualFocus) || parkedFrames[actualFocus] != nil ||
+                if !recoveringWindows,
+                   resumed.contains(actualFocus) || parkedFrames[actualFocus] != nil ||
                     (visibility[actualFocus] == .hidden && windows[actualFocus]?.element.minimized == false) {
                     visibility.removeValue(forKey: actualFocus)
                     try core.send(["reveal", actualFocus])
@@ -658,9 +664,11 @@ final class Manager: NSObject, NSApplicationDelegate {
         parkedFrames[id] != nil || visibility[id]?.ownsMinimization == true
     }
 
-    private func refreshWindowPresence(seen: Set<String>, surveyed: Set<pid_t>) throws
-        -> (changed: Bool, resumed: Set<String>, observedFrames: [String: CGRect]) {
-        var serverWindows: [pid_t: [WindowServerEntry]]?
+    private func refreshWindowPresence(
+        seen: Set<String>, surveyed: Set<pid_t>, recovering: Bool,
+        serverWindows: () -> [pid_t: [WindowServerEntry]]
+    ) throws -> (changed: Bool, resumed: Set<String>, observedFrames: [String: CGRect]) {
+        let screens = outputNames.map(\.frame)
         var changed = false
         var resumed = Set<String>()
         var observedFrames: [String: CGRect] = [:]
@@ -671,8 +679,13 @@ final class Manager: NSObject, NSApplicationDelegate {
             if window.application.isHidden {
                 unavailable = true
             } else if hiddenByTabula(id) {
-                // Our off-screen and minimized windows remain on their workspace.
+                // macOS can bring a hidden window back on-screen after wake.
+                // Keep the workspace assignment and reapply its desired visibility.
                 unavailable = false
+                if seen.contains(id), workspaceFrames[id] == nil,
+                   hiddenWindowIsVisible(id, window: window, entries: serverWindows()[pid] ?? [], screens: screens) {
+                    pendingVisibility.insert(id)
+                }
             } else if !seen.contains(id) {
                 unavailable = surveyed.contains(pid) ? true : nil
             } else if let minimized = window.element.minimized {
@@ -681,8 +694,7 @@ final class Manager: NSObject, NSApplicationDelegate {
                 } else if frameRetries[id]?.isPending != true,
                           workspaceFrames[id] != nil || pendingVisibility.contains(id) || state.suspended,
                           let bounds = window.element.frame {
-                    if serverWindows == nil { serverWindows = WindowServerEntry.read() }
-                    let onScreen = WindowServerEntry.onScreen(bounds, in: serverWindows?[pid] ?? [])
+                    let onScreen = WindowServerEntry.onScreen(bounds, in: serverWindows()[pid] ?? [])
                     unavailable = onScreen == false
                     if onScreen != false { observedFrames[id] = bounds }
                 } else {
@@ -691,7 +703,7 @@ final class Manager: NSObject, NSApplicationDelegate {
             } else {
                 unavailable = nil
             }
-            let updated = state.observe(unavailable: unavailable)
+            let updated = state.observe(unavailable: unavailable, recovering: recovering)
             presence[id] = state
             guard updated else { continue }
             try core.send([state.suspended ? "suspend" : "resume", id])
@@ -707,6 +719,16 @@ final class Manager: NSObject, NSApplicationDelegate {
         return (changed, resumed, observedFrames)
     }
 
+    private func hiddenWindowIsVisible(_ id: String, window: Window,
+                                       entries: [WindowServerEntry], screens: [CGRect]) -> Bool {
+        if let number = windowNumbers[id], let entry = entries.first(where: { $0.number == number }) {
+            return entry.isVisible(on: screens)
+        }
+        guard window.element.minimized == false, let frame = window.element.frame,
+              WindowServerEntry.onScreen(frame, in: entries) != false else { return false }
+        return !WindowParking.isOutside(frame, screens: screens)
+    }
+
     private func park(_ id: String, window: Window) -> Bool {
         guard let current = window.element.frame else {
             pendingVisibility.insert(id)
@@ -717,7 +739,8 @@ final class Manager: NSObject, NSApplicationDelegate {
             return true
         }
         let original = parkedFrames[id] ?? current
-        for position in WindowParking.positions(for: original, screens: screens) {
+        let parkingFrame = CGRect(origin: original.origin, size: current.size)
+        for position in WindowParking.positions(for: parkingFrame, screens: screens) {
             parkedFrames[id] = original
             window.element.move(to: position)
             guard let actual = window.element.frame else {
