@@ -130,30 +130,3 @@ Output names accept macOS display names and IDs, `primary`, `secondary` (the fir
 Tabula handles ordinary `set`, `bindsym`, `assign`, `workspace … output`, and `for_window … move … workspace` directives. It supports horizontal and vertical tiling, keyboard focus and moves, `focus output`, `focus_follows_mouse`, and `workspace_auto_back_and_forth` per output. `--check-config` reports skipped directives and bindings. Config includes, binding modes, shell commands, stacking, and tabbed layouts are currently outside this implementation. See the [i3 User’s Guide](https://i3wm.org/docs/userguide.html) for the source syntax.
 
 Tabula workspaces run inside the macOS desktop. Workspace animations are off by default. Tabula moves inactive windows out of view and restores their positions when you switch back. If an app or display arrangement prevents this, Tabula uses macOS minimization for that window. Add `tabula_animations yes` to use macOS Dock transitions for all workspace changes. Native full-screen windows and non-resizable windows are outside its tiling set. Apps may enforce their own minimum window sizes.
-
-## Publish a macOS release
-
-The [macOS release workflow](.github/workflows/release-macos.yml) uses the pinned Pleb compiler to build the core, builds the Swift host, and runs Tabula’s tests. It signs both executables with Brambl’s Developer ID Application identity, submits the app for notarization, and verifies the stapled ticket after unpacking the release ZIP.
-
-Set up the workflow in [Tabula’s GitHub repository settings](https://github.com/MYAN-DEVELOPMENTS/tabula/settings/environments). Limit the `macos-signing` environment to the `main` branch and numbered release tags matching `v[0-9]*`. Store private values in GitHub Actions secrets.
-
-| Scope | Name | Value |
-| --- | --- | --- |
-| Repository secret | `PLEB_REPO_TOKEN` | Fine-grained token with **Contents: Read-only** for the private `MYAN-DEVELOPMENTS/pleb-lang` repository |
-| `macos-signing` variable | `APPLE_TEAM_ID` | Brambl’s Apple Developer Team ID |
-| `macos-signing` secret | `APPLE_CERT_BASE64` | Base64 of the password-protected Developer ID Application `.p12` containing the certificate and private key |
-| `macos-signing` secret | `APPLE_CERT_PASSWORD` | Password for the `.p12` export |
-| `macos-signing` secret | `ASC_API_KEY_BASE64` | Base64 of the App Store Connect **team** API key `.p8` |
-| `macos-signing` secret | `ASC_API_KEY_ID` | App Store Connect key ID for that key |
-| `macos-signing` secret | `ASC_API_ISSUER_ID` | App Store Connect issuer ID for Brambl’s team |
-
-Use a Developer ID **Application** certificate and a team API key from the same Brambl account. See Apple’s [Developer ID certificate instructions](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) and [team API key instructions](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api). To store the exported files without printing their contents, adapt these commands to your local file paths.
-
-```sh
-base64 -i /path/to/Brambl-Developer-ID.p12 |
-  gh secret set APPLE_CERT_BASE64 --repo MYAN-DEVELOPMENTS/tabula --env macos-signing
-base64 -i /path/to/AuthKey.p8 |
-  gh secret set ASC_API_KEY_BASE64 --repo MYAN-DEVELOPMENTS/tabula --env macos-signing
-```
-
-In GitHub Actions, run **Build, Sign, and Notarize Tabula** on `main` with **Notarize** enabled to verify the credentials and download the signed artifact before tagging. For a release, set the new version in `pleb.toml` and `CFBundleShortVersionString` in `macos/Info.plist`, increment `CFBundleVersion`, then push the matching `vX.Y.Z` tag. GitHub publishes `Tabula-vX.Y.Z-arm64.zip` and its SHA-256 sidecar after notarization. Use those two files to update and verify the Homebrew tap formula.
