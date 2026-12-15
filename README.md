@@ -1,3 +1,4 @@
+
 # Tabula
 
 Tabula is a macOS tiling window manager driven by an i3 config. Pleb parses the config and maintains the workspace and split trees. The macOS host uses Swift, AppKit, Quartz, and Accessibility to receive shortcuts, identify windows, and apply the layout.
@@ -42,6 +43,15 @@ Check for `Running: ✔`. If the service log asks for Accessibility after an upg
 ```
 
 Run the restart and status commands again after granting access. See [Homebrew service troubleshooting](#homebrew-service-troubleshooting) for the log location and startup errors.
+
+#### Where to find Accessibility permissions manually
+
+1. Open ** → System Settings**.
+2. Scroll down the left sidebar to **Privacy & Security**.
+3. Scroll down the right-hand panel.
+4. Find **Accessibility** or **Device Control and Data Access**, depending on your macOS version.
+
+From here, use the **−** and **+** buttons to remove the old **Tabula** entry and add the current **Tabula.app**.
 
 ### Homebrew service troubleshooting
 
