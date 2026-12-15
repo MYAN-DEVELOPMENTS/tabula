@@ -1,0 +1,25 @@
+README.md
+  s_1009014bd5d82d::t_217b7382dbe8cb 128
+  s_1009014bd5d82d::t_36732f22f3d59a 143-146,149
+  s_1009014bd5d82d::t_e3fd69944bdd7a 63,123-127,129-142,147-148
+.github/workflows/release-macos.yml
+  s_1009014bd5d82d::t_a3854213f04aac 74,91
+  s_1009014bd5d82d::t_f962ba6c3be1f9 1-5,7-73,75-90,92-231
+  s_1009014bd5d82d::t_36732f22f3d59a 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "aaf84071228d5f873f4a3cb39fed19ffdc732947",
+  "prompts": {},
+  "sessions": {
+    "s_1009014bd5d82d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a231cc-93ac-73f1-8631-cc9c1ce145ed",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Matthew Thomas <matthew.thomas@multiplayerwizards.io>"
+    }
+  }
+}
