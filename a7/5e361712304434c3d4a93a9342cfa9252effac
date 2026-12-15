@@ -1,0 +1,14 @@
+README.md
+  h_46bd7811f7404f 1,47-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a75e361712304434c3d4a93a9342cfa9252effac",
+  "prompts": {},
+  "humans": {
+    "h_46bd7811f7404f": {
+      "author": "Julian Orchard <hello@julianorchard.co.uk>"
+    }
+  }
+}
