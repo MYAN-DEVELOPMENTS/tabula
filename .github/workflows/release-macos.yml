@@ -1,0 +1,231 @@
+name: Build, Sign, and Notarize Tabula
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      notarize:
+        description: Sign and notarize a test artifact from main
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: tabula-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      RUSTUP_TOOLCHAIN: '1.90.0'
+    steps:
+      - name: Check out Tabula
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned Pleb compiler
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: MYAN-DEVELOPMENTS/pleb-lang
+          ref: ef7d03941eb9acc52f27129f61d3e07a2a8d2098
+          path: .pleb-compiler
+          token: ${{ secrets.PLEB_REPO_TOKEN }}
+          persist-credentials: false
+
+      - name: Build Pleb
+        working-directory: .pleb-compiler
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo build --release --locked --bin pleb
+
+      - name: Build the Tabula app
+        id: bundle
+        run: |
+          test "$(uname -m)" = arm64
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' macos/Info.plist)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "version = \"$version\"" pleb.toml
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Tabula v$version."
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+          app="$RUNNER_TEMP/Tabula.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp macos/Info.plist "$app/Contents/Info.plist"
+          cp config/i3.config "$app/Contents/Resources/i3.config"
+          .pleb-compiler/target/release/pleb build main.pleb -O2 -o "$app/Contents/MacOS/tabula-core"
+          xcrun swiftc -O -target arm64-apple-macosx13.0 -module-cache-path "$RUNNER_TEMP/swift-modules" macos/*.swift -o "$app/Contents/MacOS/Tabula"
+          for executable in Tabula tabula-core; do
+            test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          done
+
+      - name: Test Tabula
+        run: |
+          app="$RUNNER_TEMP/Tabula.app"
+          python3 tests/core.py "$app/Contents/MacOS/tabula-core"
+          for pair in 'Layout AppliedLayout' 'DesktopSession DesktopSession' 'WindowPresence WindowPresence' \
+                      'Parking WindowParking' 'Visibility WorkspaceVisibility' 'LoginService LoginService'; do
+            read -r test source <<< "$pair"
+            sources=("macos/$source.swift")
+            case "$source" in
+              WindowPresence) sources+=(macos/WindowParking.swift) ;;
+              LoginService) sources+=(macos/Protocol.swift macos/Keyboard.swift) ;;
+            esac
+            xcrun swiftc -module-cache-path "$RUNNER_TEMP/swift-modules" "${sources[@]}" "tests/${test}Test.swift" -o "$RUNNER_TEMP/${test}Test"
+            "$RUNNER_TEMP/${test}Test"
+          done
+          "$app/Contents/MacOS/Tabula" --check-config --config "$GITHUB_WORKSPACE/config/i3.config" \
+            | grep -Fx '38 bindings, 0 assignments, 10 output assignments'
+
+      - name: Archive the build for signing
+        run: |
+          cd "$RUNNER_TEMP"
+          zip -q -r -X Tabula-build.zip Tabula.app
+
+      - name: Upload the build
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tabula-build
+          path: ${{ runner.temp }}/Tabula-build.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  sign:
+    if: github.event_name == 'push' || (inputs.notarize && github.ref == 'refs/heads/main')
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    environment: macos-signing
+    steps:
+      - name: Download the app
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: tabula-build
+          path: ${{ runner.temp }}
+
+      - name: Import Brambl’s Developer ID Application certificate
+        id: certificates
+        uses: Apple-Actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERT_BASE64 }}
+          p12-password: ${{ secrets.APPLE_CERT_PASSWORD }}
+
+      - name: Sign the core and app
+        env:
+          IDENTITIES: ${{ steps.certificates.outputs.identities }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || {
+            echo "::error::Set APPLE_TEAM_ID to Brambl’s Apple Developer Team ID in macos-signing."
+            exit 1
+          }
+          identity=$(jq -er --arg team "$APPLE_TEAM_ID" '
+            map(select(.name | startswith("Developer ID Application: ") and endswith(" (" + $team + ")")))
+            | if length == 1 then .[0].hash else error("Expected one Developer ID Application identity for this team") end
+          ' <<< "$IDENTITIES")
+          cd "$RUNNER_TEMP"
+          unzip -q Tabula-build.zip
+          codesign --force --options runtime --timestamp --sign "$identity" Tabula.app/Contents/MacOS/tabula-core
+          codesign --force --options runtime --timestamp --sign "$identity" Tabula.app
+          codesign --verify --deep --strict --verbose=2 Tabula.app
+
+      - name: Notarize and staple
+        env:
+          ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          : "${ASC_API_KEY_BASE64:?Set ASC_API_KEY_BASE64 in macos-signing}"
+          : "${ASC_API_KEY_ID:?Set ASC_API_KEY_ID in macos-signing}"
+          : "${ASC_API_ISSUER_ID:?Set ASC_API_ISSUER_ID in macos-signing}"
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/tabula-notary.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s' "$ASC_API_KEY_BASE64" | base64 --decode > "$scratch/AuthKey.p8"
+          auth=(--key "$scratch/AuthKey.p8" --key-id "$ASC_API_KEY_ID" --issuer "$ASC_API_ISSUER_ID")
+
+          cd "$RUNNER_TEMP"
+          zip -q -r -X "$scratch/Tabula-notarize.zip" Tabula.app
+          if ! xcrun notarytool submit "$scratch/Tabula-notarize.zip" "${auth[@]}" \
+            --wait --timeout 30m --output-format json > "$scratch/result.json" ||
+            ! jq -e '.status == "Accepted"' "$scratch/result.json" >/dev/null; then
+            submission=$(jq -r '.id // empty' "$scratch/result.json" || true)
+            if [[ -n "$submission" ]]; then
+              xcrun notarytool log "$submission" "${auth[@]}" || true
+            fi
+            echo "::error::Apple did not accept the notarization submission."
+            exit 1
+          fi
+          xcrun stapler staple Tabula.app
+
+      - name: Verify and checksum the release ZIP
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir dist release-check
+          asset="Tabula-v$VERSION-arm64.zip"
+          # Keep AppleDouble entries out of the ZIP that Homebrew extracts.
+          zip -q -r -X "dist/$asset" Tabula.app
+          unzip -q "dist/$asset" -d release-check
+          app=release-check/Tabula.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          for item in "$app" "$app/Contents/MacOS/tabula-core"; do
+            team=$(codesign -d --verbose=4 "$item" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+            test "$team" = "$APPLE_TEAM_ID"
+          done
+          xcrun stapler validate "$app"
+          cd dist
+          shasum -a 256 "$asset" > "$asset.sha256"
+
+      - name: Upload the notarized release
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tabula-notarized
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push'
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the notarized release
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: tabula-notarized
+          path: dist
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          asset="Tabula-$GITHUB_REF_NAME-arm64.zip"
+          shasum -a 256 -c "$asset.sha256"
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
